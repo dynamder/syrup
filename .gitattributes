@@ -1,0 +1,2 @@
+# Gleam 源码固定 LF：Windows 全新 clone 不做行尾转换，gleam format --check 结果稳定
+*.gleam text eol=lf
