@@ -2,3 +2,9 @@
 *.ez
 /build
 erl_crash.dump
+
+# Gleam 编译缓存（根包与 cane 子包）
+build/
+
+# 临时工作目录（spec/verify/论文提取与分析记录，不入库）
+docs/tmp/
