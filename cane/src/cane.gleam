@@ -2,6 +2,7 @@ import cane/action
 import cane/bindings
 import cane/component
 import cane/context
+import cane/equiv
 import cane/event
 import cane/instance
 import cane/instance_name
@@ -90,3 +91,15 @@ pub type Violation =
 
 pub type DivertBranch =
   step.DivertBranch
+
+pub type StateView =
+  equiv.StateView
+
+pub type InstanceView =
+  equiv.InstanceView
+
+pub type LifecycleView =
+  equiv.LifecycleView
+
+pub type Probe =
+  equiv.Probe
