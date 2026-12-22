@@ -12,6 +12,7 @@ import cane/table.{type Resolution}
 import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 
 pub type DivertBranch {
@@ -275,29 +276,20 @@ fn run_round(
   state: State,
   branch: DivertBranch,
 ) -> Result(#(State, List(action.Action)), kernel_error.KernelError) {
-  case leave_phase(state) {
-    Error(err) -> Error(err)
-    Ok(#(after_leave, leave_actions)) ->
-      case unload_phase(after_leave) {
-        Error(err) -> Error(err)
-        Ok(#(after_unload, unload_actions)) ->
-          case begin_phase(after_unload) {
-            Error(err) -> Error(err)
-            Ok(#(after_begin, begin_actions)) ->
-              case probe_phase(after_begin, branch) {
-                Error(err) -> Error(err)
-                Ok(#(after_probe, probe_actions)) ->
-                  Ok(#(
-                    after_probe,
-                    list.append(
-                      list.append(leave_actions, unload_actions),
-                      list.append(begin_actions, probe_actions),
-                    ),
-                  ))
-              }
-          }
-      }
-  }
+  use #(after_leave, leave_actions) <- result.try(leave_phase(state))
+  use #(after_unload, unload_actions) <- result.try(unload_phase(after_leave))
+  use #(after_begin, begin_actions) <- result.try(begin_phase(after_unload))
+  use #(after_probe, probe_actions) <- result.try(probe_phase(
+    after_begin,
+    branch,
+  ))
+  Ok(#(
+    after_probe,
+    list.append(
+      list.append(leave_actions, unload_actions),
+      list.append(begin_actions, probe_actions),
+    ),
+  ))
 }
 
 fn settle_loop(
