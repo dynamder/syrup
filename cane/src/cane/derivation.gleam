@@ -127,7 +127,9 @@ pub fn is_relied_on(state: State, name: InstanceName) -> Bool {
   })
 }
 
-fn same_resolution(a: Resolution, b: Resolution) -> Bool {
+/// 两个解析（ω 与 target）是否逐键相同；论文 L-Iter/L-Finish 前提
+/// `target_n(γ)=ω` 与 L-Divert/L-Leave 前提 `target_n(γ)≠ω` 的判定依据。
+pub fn same_resolution(a: Resolution, b: Resolution) -> Bool {
   case dict.size(a) == dict.size(b) {
     False -> False
     True ->
@@ -144,28 +146,33 @@ fn same_resolution(a: Resolution, b: Resolution) -> Bool {
   }
 }
 
-/// quiet（Def 53 式 49 p35 + §4.4 p56）：failed 实例（outcome=Some）无论 target
-/// 均视为满足；Reloading/Unloading 恒为 False；Inactive 仅在 target=⊥ 时满足；
-/// Active 要求当前 ω 与已提交 ω 一致。
+/// quiet（Def 53 式 49 p35 + §4.4 p56）：先判 θ——Reloading/Unloading 恒为 False
+/// （要求每个 fiber 均 settled，θ ∈ {Inactive, Active}）；再判 target。
+/// §4.4 p56 的 failed 容忍只放宽 target 判定：outcome=Some(_) 时 Inactive/Active
+/// 均视为满足，但不放宽 settled 检查（Reloading/Unloading 仍为 False）。
 pub fn is_settled(state: State) -> Bool {
   list.all(sorted_instances(state), fn(entry) {
     let instance = entry.1
-    case instance.outcome {
-      Some(_) -> True
-      None ->
-        case instance.state {
-          Inactive ->
+    case instance.state {
+      Reloading(_, _, _) -> False
+      Unloading(_, _) -> False
+      Inactive ->
+        case instance.outcome {
+          Some(_) -> True
+          None ->
             case expected_resolution_of(state, instance) {
               None -> True
               Some(_) -> False
             }
-          Active(_, resolution) ->
+        }
+      Active(_, resolution) ->
+        case instance.outcome {
+          Some(_) -> True
+          None ->
             case expected_resolution_of(state, instance) {
               Some(current) -> same_resolution(current, resolution)
               None -> False
             }
-          Reloading(_, _, _) -> False
-          Unloading(_, _) -> False
         }
     }
   })

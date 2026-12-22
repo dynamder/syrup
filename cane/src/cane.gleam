@@ -5,11 +5,13 @@ import cane/context
 import cane/event
 import cane/instance
 import cane/instance_name
+import cane/invariant
 import cane/iterator
 import cane/kernel_error
 import cane/service_key
 import cane/service_value
 import cane/state
+import cane/step
 import cane/table
 import cane/undo
 import cane/update
@@ -82,3 +84,9 @@ pub type KernelError =
 
 pub type Action =
   action.Action
+
+pub type Violation =
+  invariant.Violation
+
+pub type DivertBranch =
+  step.DivertBranch

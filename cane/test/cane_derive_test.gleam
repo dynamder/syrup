@@ -331,3 +331,56 @@ pub fn is_settled_test() {
     make_instance(["ns/missing"], [], dict.new(), False, None, Inactive)
   assert derivation.is_settled(make_state([#("l", lonely)]))
 }
+
+pub fn is_settled_failed_theta_test() {
+  let provider =
+    make_instance(
+      [],
+      ["ns/k"],
+      table([#("ns/k", "v")]),
+      False,
+      None,
+      Active([], dict.new()),
+    )
+
+  let failed_unloading =
+    make_instance(
+      [],
+      [],
+      dict.new(),
+      False,
+      Some("boom"),
+      Unloading([], dict.new()),
+    )
+  let s_unloading = make_state([#("fu", failed_unloading)])
+  assert !derivation.is_settled(s_unloading)
+
+  let failed_reloading =
+    make_instance(
+      [],
+      [],
+      dict.new(),
+      False,
+      Some("boom"),
+      Reloading(iterator.done(), [], dict.new()),
+    )
+  let s_reloading = make_state([#("fr", failed_reloading)])
+  assert !derivation.is_settled(s_reloading)
+
+  let failed_inactive =
+    make_instance(["ns/k"], [], dict.new(), False, Some("boom"), Inactive)
+  let s_inactive = make_state([#("prov", provider), #("fi", failed_inactive)])
+  assert derivation.is_settled(s_inactive)
+
+  let failed_active =
+    make_instance(
+      ["ns/k"],
+      [],
+      dict.new(),
+      False,
+      Some("boom"),
+      Active([], resolution([#("ns/k", "other")])),
+    )
+  let s_active = make_state([#("prov", provider), #("fa", failed_active)])
+  assert derivation.is_settled(s_active)
+}

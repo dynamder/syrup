@@ -11,3 +11,12 @@ pub type Undo {
   /// 外壳自定义撤回；对 M0 的表恒等。
   Custom(String)
 }
+
+/// 本撤回会写到的键（`Withdraw` 删除即写缺席，`Restore` 写值；`Custom` 对表恒等、无键）。
+pub fn written_keys(undo: Undo) -> List(ServiceKey) {
+  case undo {
+    Withdraw(key) -> [key]
+    Restore(key, _) -> [key]
+    Custom(_) -> []
+  }
+}

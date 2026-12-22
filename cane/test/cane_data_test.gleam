@@ -51,6 +51,12 @@ pub fn table_sorted_keys_test() {
   assert sorted == ["ns/a", "ns/b"]
 }
 
+pub fn undo_written_keys_test() {
+  assert undo.written_keys(undo.Withdraw(key("ns/a"))) == [key("ns/a")]
+  assert undo.written_keys(undo.Restore(key("ns/b"), val("2"))) == [key("ns/b")]
+  assert undo.written_keys(undo.Custom("noop")) == []
+}
+
 pub fn update_rejects_undeclared_key_test() {
   let result = update.new(keys(["ns/a"]), table([#("ns/b", "x")]))
   assert result == Error(update.UndeclaredKey(key("ns/b")))
