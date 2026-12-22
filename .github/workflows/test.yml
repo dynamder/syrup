@@ -21,3 +21,29 @@ jobs:
       - run: gleam deps download
       - run: gleam test
       - run: gleam format --check src test
+
+  cane:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cane
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "29"
+          gleam-version: "1.19.2"
+          rebar3-version: "3"
+      - run: gleam deps download
+      - run: gleam build
+      - run: gleam format --check src test
+      - run: gleam test
+      - name: 静态核对（禁止 import / 禁止 atom）
+        run: |
+          if grep -rnE '^\s*import\s+gleam/(dynamic|io|erlang|time|random)(\b|\.)|erlang:|os:' --include='*.gleam' src test; then
+            echo 'FAIL: src/test 出现禁止 import 或 FFI 标记'; exit 1
+          fi
+          if find . -name '*.gleam' -not -path './build/*' -print0 | xargs -0 grep -niE 'atom'; then
+            echo 'FAIL: 作者源码出现 atom'; exit 1
+          fi
+          echo 'OK: 静态核对通过'
