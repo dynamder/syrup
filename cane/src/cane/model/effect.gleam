@@ -58,7 +58,7 @@ pub fn dep_value(ctx: Context, key: ServiceKey) -> Option(ServiceValue) {
 }
 
 /// 一次迭代的结果。
-pub type Step {
+pub type IterationStep {
   /// 本步构造的新状态数据（IterationDelta）、撤回见证与下一步迭代器
   /// （终止传 `done()`）。
   Yield(delta: IterationDelta, undo: Undo, next: Iterator)
@@ -73,11 +73,11 @@ pub type Step {
 /// `next` 只接受与 owner 同名的 Context。
 /// 常见坑：`Yield.next` 必须重新 `owned_by` 同一 owner，否则下一步 `next` 会 panic。
 pub opaque type Iterator {
-  Iterator(owner: Option(InstanceName), next: fn(Context) -> Option(Step))
+  Iterator(owner: Option(InstanceName), next: fn(Context) -> Option(IterationStep))
 }
 
 /// 由函数构造迭代器；此时尚未绑定 owner，必须先 `owned_by` 才能 `next`。
-pub fn from_fn(next: fn(Context) -> Option(Step)) -> Iterator {
+pub fn from_fn(next: fn(Context) -> Option(IterationStep)) -> Iterator {
   Iterator(owner: None, next: next)
 }
 
@@ -94,7 +94,7 @@ pub fn owned_by(iterator: Iterator, owner: InstanceName) -> Iterator {
 }
 
 /// 用上下文运行一步；未绑定 owner 或 owner 不匹配时 panic。
-pub fn next(iterator: Iterator, ctx: Context) -> Option(Step) {
+pub fn next(iterator: Iterator, ctx: Context) -> Option(IterationStep) {
   case iterator {
     Iterator(Some(owner), next) -> run_next(owner, next, ctx)
     Iterator(None, _) ->
@@ -104,9 +104,9 @@ pub fn next(iterator: Iterator, ctx: Context) -> Option(Step) {
 
 fn run_next(
   owner: InstanceName,
-  next: fn(Context) -> Option(Step),
+  next: fn(Context) -> Option(IterationStep),
   ctx: Context,
-) -> Option(Step) {
+) -> Option(IterationStep) {
   case owner == name(ctx) {
     True -> next(ctx)
     False -> panic as "effect.next: context name does not match iterator owner"
