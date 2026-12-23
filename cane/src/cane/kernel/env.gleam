@@ -27,7 +27,7 @@ pub type Node {
 
 /// 两层树：根是全局命名空间节点，其余命名空间各是一个叶子节点。
 pub opaque type Env {
-  Env(root: Node, namespaces: Dict(Namespace, Node))
+  Env(root: Node, namespaces: Dict(Namespace, Node), next_token: Int)
 }
 
 pub type Entry {
@@ -48,7 +48,7 @@ fn empty_node() -> Node {
 }
 
 pub fn empty() -> Env {
-  Env(root: empty_node(), namespaces: dict.new())
+  Env(root: empty_node(), namespaces: dict.new(), next_token: 0)
 }
 
 /// 命名空间节点不存在时返回空节点（惰性创建）；键只在所在节点解析、不向上回退。
@@ -318,6 +318,12 @@ pub fn set_service_table(
           Ok(put_unloading(env, id, with_service_table(instance, service_table)))
       }
   }
+}
+
+/// 为一次 pending 步分配全局唯一的 resume 令牌。
+pub fn allocate_token(env: Env) -> #(Env, Int) {
+  let token = env.next_token
+  #(Env(..env, next_token: token + 1), token)
 }
 
 pub fn next_name(env: Env, namespace: Namespace) -> #(Env, InstanceName) {

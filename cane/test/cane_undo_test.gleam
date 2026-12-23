@@ -4,7 +4,6 @@ import cane/kernel/instance.{
 }
 import cane/kernel/operations
 import cane/kernel/query
-import cane/kernel/step
 import cane/model/changes
 import cane/model/effect
 import cane/model/identity
@@ -14,6 +13,7 @@ import gleam/dict
 import gleam/list
 import gleam/option.{Some}
 import support/consistency
+import support/driver
 import support/fixtures
 
 type CustomStep =
@@ -47,9 +47,13 @@ fn custom_effect(
     [] -> effect.done()
     [head, ..rest] -> {
       let assert Ok(service_table) = values.verify(provides, head.0)
-      let step = changes.delta(service_table, head.1)
+      let step = changes.delta_with_custom(service_table, head.1, head.2)
       effect.from_fn(fn() {
-        Some(effect.Yield(step, Some(head.2), custom_effect(provides, rest)))
+        Some(
+          effect.Yield(step, effect.no_effect(), fn(_) {
+            custom_effect(provides, rest)
+          }),
+        )
       })
     }
   }
@@ -95,7 +99,7 @@ pub fn single_step_multi_key_unload_restores_previous_table_test() {
   let other_component =
     fixtures.simple_component([], fixtures.key("ns/other"), "other-value")
   let #(env_state, _) =
-    step.step(env_state, protocol.Insert(other_id, other_component), 80)
+    driver.step(env_state, protocol.Insert(other_id, other_component), 80)
   let #(undo_stack, _) = active_parts(active_instance(env_state, instance_id))
   assert case undo_stack {
     [
@@ -110,7 +114,8 @@ pub fn single_step_multi_key_unload_restores_previous_table_test() {
       && withdrawn_c == c
     _ -> False
   }
-  let #(env_state, _) = step.step(env_state, protocol.Retire(instance_id), 120)
+  let #(env_state, _) =
+    driver.step(env_state, protocol.Retire(instance_id), 120)
   let inactive = inactive_instance(env_state, instance_id)
   assert fixtures.read_table(values.to_raw(inactive.data.service_table))
     == fixtures.read_table(previous_table)
@@ -129,7 +134,7 @@ pub fn multi_key_step_undo_restores_own_table_test() {
       fixtures.table([#("ns/a", "a1"), #("ns/c", "c1")]),
     ])
   let #(env_state, _) =
-    step.step(env.empty(), protocol.Insert(instance_id, component), 80)
+    driver.step(env.empty(), protocol.Insert(instance_id, component), 80)
   assert fixtures.read_table(query.visible_services(
       env_state,
       fixtures.global(),
@@ -153,7 +158,8 @@ pub fn multi_key_step_undo_restores_own_table_test() {
       && first_step_b == b
     _ -> False
   }
-  let #(env_state, _) = step.step(env_state, protocol.Retire(instance_id), 120)
+  let #(env_state, _) =
+    driver.step(env_state, protocol.Retire(instance_id), 120)
   let inactive = inactive_instance(env_state, instance_id)
   assert dict.is_empty(values.to_raw(inactive.data.service_table))
   assert dict.is_empty(query.visible_services(env_state, fixtures.global()))
@@ -175,9 +181,9 @@ pub fn dependency_write_undo_restores_provider_entry_test() {
       #(fixtures.table([#("ns/c", "c1")]), [#(d, fixtures.entry("d1"))]),
     ])
   let #(env_state, _) =
-    step.step(env.empty(), protocol.Insert(provider_id, provider), 80)
+    driver.step(env.empty(), protocol.Insert(provider_id, provider), 80)
   let #(env_state, _) =
-    step.step(env_state, protocol.Insert(consumer_id, consumer), 80)
+    driver.step(env_state, protocol.Insert(consumer_id, consumer), 80)
   assert fixtures.read_table(query.visible_services(
       env_state,
       fixtures.global(),
@@ -197,7 +203,8 @@ pub fn dependency_write_undo_restores_provider_entry_test() {
       && fixtures.read(old_entry) == fixtures.value("d0")
     _ -> False
   }
-  let #(env_state, _) = step.step(env_state, protocol.Retire(consumer_id), 120)
+  let #(env_state, _) =
+    driver.step(env_state, protocol.Retire(consumer_id), 120)
   assert fixtures.read_table(query.visible_services(
       env_state,
       fixtures.global(),
@@ -228,9 +235,9 @@ pub fn undo_stack_has_only_derived_items_and_custom_test() {
       ),
     ])
   let #(env_state, _) =
-    step.step(env.empty(), protocol.Insert(provider_id, provider), 80)
+    driver.step(env.empty(), protocol.Insert(provider_id, provider), 80)
   let #(env_state, _) =
-    step.step(env_state, protocol.Insert(consumer_id, consumer), 80)
+    driver.step(env_state, protocol.Insert(consumer_id, consumer), 80)
   let #(undo_stack, _) = active_parts(active_instance(env_state, consumer_id))
   assert case undo_stack {
     [
@@ -244,7 +251,7 @@ pub fn undo_stack_has_only_derived_items_and_custom_test() {
     _ -> False
   }
   let #(env_state, actions) =
-    step.step(env_state, protocol.Retire(consumer_id), 120)
+    driver.step(env_state, protocol.Retire(consumer_id), 120)
   assert case run_custom_and_stop(actions) {
     [protocol.RunCustom(run_id, _), protocol.StopComponent(stop_id)] ->
       run_id == consumer_id && stop_id == consumer_id
@@ -269,7 +276,7 @@ pub fn custom_undos_follow_stack_order_test() {
       #(fixtures.table([#("ns/c", "c2")]), [], fn() { Nil }),
     ])
   let #(env_state, _) =
-    step.step(env.empty(), protocol.Insert(consumer_id, consumer), 80)
+    driver.step(env.empty(), protocol.Insert(consumer_id, consumer), 80)
   let #(undo_stack, _) = active_parts(active_instance(env_state, consumer_id))
   assert case undo_stack {
     [
@@ -284,7 +291,7 @@ pub fn custom_undos_follow_stack_order_test() {
     _ -> False
   }
   let #(env_state, actions) =
-    step.step(env_state, protocol.Retire(consumer_id), 120)
+    driver.step(env_state, protocol.Retire(consumer_id), 120)
   assert case run_custom_and_stop(actions) {
     [
       protocol.RunCustom(first_id, _),

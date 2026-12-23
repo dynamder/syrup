@@ -7,7 +7,8 @@ import cane/model/values
 import gleam/dict.{type Dict}
 import gleam/dynamic
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{Some}
+import gleam/string
 
 pub fn name(raw: String) -> identity.InstanceName {
   let assert Ok(value) = identity.name(raw)
@@ -86,6 +87,35 @@ fn verified_table(
   service_table
 }
 
+fn signature_identity(
+  deps: List(identity.ServiceKey),
+  provides: List(identity.ServiceKey),
+) -> String {
+  let deps_text =
+    deps
+    |> list.map(identity.key_to_string)
+    |> string.join(",")
+  let provides_text =
+    provides
+    |> list.map(identity.key_to_string)
+    |> string.join(",")
+  "deps:" <> deps_text <> "|provides:" <> provides_text
+}
+
+pub fn component_with_identity(
+  component_identity: String,
+  deps: List(identity.ServiceKey),
+  provides: List(identity.ServiceKey),
+  iter: Iterator,
+) -> Component {
+  ComponentCtor(
+    deps: deps,
+    provides: provides,
+    effect: iter,
+    identity: component_identity,
+  )
+}
+
 pub fn make_effect(
   provides: List(identity.ServiceKey),
   steps: List(values.RawServiceTable),
@@ -95,7 +125,11 @@ pub fn make_effect(
     [head, ..rest] -> {
       let service_table = verified_table(provides, head)
       effect.from_fn(fn() {
-        Some(Yield(table_only(service_table), None, make_effect(provides, rest)))
+        Some(
+          Yield(table_only(service_table), effect.no_effect(), fn(_) {
+            make_effect(provides, rest)
+          }),
+        )
       })
     }
   }
@@ -106,10 +140,11 @@ pub fn component(
   provides: List(identity.ServiceKey),
   steps: List(values.RawServiceTable),
 ) -> Component {
-  ComponentCtor(
-    deps: deps,
-    provides: provides,
-    effect: make_effect(provides, steps),
+  component_with_identity(
+    signature_identity(deps, provides),
+    deps,
+    provides,
+    make_effect(provides, steps),
   )
 }
 
@@ -125,7 +160,11 @@ pub fn make_delta_effect(
       let service_table = verified_table(provides, head.0)
       let step = delta(service_table, head.1)
       effect.from_fn(fn() {
-        Some(Yield(step, None, make_delta_effect(provides, rest)))
+        Some(
+          Yield(step, effect.no_effect(), fn(_) {
+            make_delta_effect(provides, rest)
+          }),
+        )
       })
     }
   }
@@ -138,10 +177,11 @@ pub fn component_with_deltas(
     #(values.RawServiceTable, List(#(identity.ServiceKey, values.ServiceEntry))),
   ),
 ) -> Component {
-  ComponentCtor(
-    deps: deps,
-    provides: provides,
-    effect: make_delta_effect(provides, steps),
+  component_with_identity(
+    signature_identity(deps, provides),
+    deps,
+    provides,
+    make_delta_effect(provides, steps),
   )
 }
 
@@ -150,7 +190,12 @@ pub fn component_with_effect(
   provides: List(identity.ServiceKey),
   iter: Iterator,
 ) -> Component {
-  ComponentCtor(deps: deps, provides: provides, effect: iter)
+  component_with_identity(
+    signature_identity(deps, provides),
+    deps,
+    provides,
+    iter,
+  )
 }
 
 pub fn simple_component(
@@ -180,9 +225,10 @@ pub fn failing_component(
   provides: List(identity.ServiceKey),
   reason: String,
 ) -> Component {
-  ComponentCtor(
-    deps: deps,
-    provides: provides,
-    effect: effect.from_fn(fn() { Some(Raise(reason)) }),
+  component_with_identity(
+    signature_identity(deps, provides),
+    deps,
+    provides,
+    effect.from_fn(fn() { Some(Raise(reason)) }),
   )
 }

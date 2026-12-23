@@ -5,7 +5,6 @@ import cane/kernel/instance.{
 }
 import cane/kernel/operations
 import cane/kernel/query
-import cane/kernel/step
 import cane/model/changes
 import cane/model/effect.{type Component}
 import cane/model/identity
@@ -15,6 +14,7 @@ import gleam/dict
 import gleam/list
 import gleam/option.{None, Some}
 import support/consistency
+import support/driver
 import support/fixtures
 
 fn insert(
@@ -22,7 +22,7 @@ fn insert(
   raw_name: String,
   component: Component,
 ) -> #(env.Env, List(protocol.Action)) {
-  step.step(env_state, protocol.Insert(fixtures.id(raw_name), component), 80)
+  driver.step(env_state, protocol.Insert(fixtures.id(raw_name), component), 80)
 }
 
 fn inactive_instance(
@@ -187,7 +187,7 @@ pub fn dependency_graph_loads_in_order_test() {
 pub fn retire_provider_unloads_consumers_first_test() {
   let env_state = active_graph()
   let #(env_state, actions) =
-    step.step(env_state, protocol.Retire(fixtures.id("D")), 120)
+    driver.step(env_state, protocol.Retire(fixtures.id("D")), 120)
   assert stop_positions(actions) == ["A", "B", "C", "D"]
   assert env.has_instance(env_state, fixtures.id("A"))
   assert env.has_instance(env_state, fixtures.id("B"))
@@ -207,7 +207,7 @@ pub fn remove_requires_inactive_and_retired_test() {
   assert operations.remove(env_state, fixtures.id("A"))
     == Error(protocol.NotInactive(fixtures.id("A")))
   let #(env_state, _) =
-    step.step(env_state, protocol.Retire(fixtures.id("A")), 80)
+    driver.step(env_state, protocol.Retire(fixtures.id("A")), 80)
   let assert Ok(env_state) = operations.remove(env_state, fixtures.id("A"))
   assert !env.has_instance(env_state, fixtures.id("A"))
   assert operations.remove(env_state, fixtures.id("missing"))
@@ -219,16 +219,16 @@ pub fn failure_records_reason_and_does_not_retry_test() {
   let #(env_state, actions) = insert(env.empty(), "F", failing)
   assert expose_positions(actions) == []
   let instance = inactive_instance(env_state, fixtures.id("F"))
-  assert instance.data.failure == Some("boom")
+  assert instance.data.outcome == Some("boom")
   assert dict.is_empty(values.to_raw(instance.data.service_table))
   assert query.is_settled(env_state)
   let #(env_state, _) =
-    step.step(env_state, protocol.Retire(fixtures.id("F")), 20)
+    driver.step(env_state, protocol.Retire(fixtures.id("F")), 20)
   let assert Ok(env_state) = operations.remove(env_state, fixtures.id("F"))
   assert !env.has_instance(env_state, fixtures.id("F"))
 }
 
-pub fn insert_child_records_parent_test() {
+pub fn insert_child_event_is_rejected_outside_iterator_step_test() {
   let #(env_state, _) =
     insert(
       env.empty(),
@@ -237,14 +237,14 @@ pub fn insert_child_records_parent_test() {
     )
   let child = fixtures.simple_component([], fixtures.key("ns/c"), "c-value")
   let #(env_state, actions) =
-    step.step(
+    driver.step(
       env_state,
       protocol.InsertChild(fixtures.id("C"), fixtures.id("P"), child),
       80,
     )
-  assert expose_positions(actions) == ["C"]
-  let child_instance = active_instance(env_state, fixtures.id("C"))
-  assert child_instance.data.parent == Child(fixtures.id("P"))
+  assert actions
+    == [protocol.Reject(protocol.ChildParentNotInStep(fixtures.id("P")))]
+  assert !env.has_instance(env_state, fixtures.id("C"))
   assert operations.insert_child(
       env_state,
       fixtures.id("X"),
@@ -293,14 +293,14 @@ pub fn interrupt_loading_abort_keeps_state_test() {
 pub fn interrupt_loading_land_keeps_step_for_rollback_test() {
   let #(env_state, b_loading) = loading_consumer_with_changed_target()
   let #(remaining, _, _) = loading_parts(b_loading)
-  let assert Ok(Some(effect.Yield(delta, custom, _))) =
+  let assert Ok(Some(effect.Yield(delta, _, _))) =
     effect.next(remaining, fixtures.id("B"))
   let assert Ok(env_state) =
     operations.interrupt_loading(
       env_state,
       fixtures.id("B"),
       b_loading,
-      Some(#(delta, custom)),
+      Some(delta),
     )
   let unloading = unloading_instance(env_state, fixtures.id("B"))
   let #(undo_stack, _) = unloading_parts(unloading)
@@ -319,9 +319,21 @@ pub fn interrupt_loading_land_keeps_step_for_rollback_test() {
 
 pub fn invariant_detects_provider_overlap_test() {
   let first =
-    instance.new([], [fixtures.key("ns/x")], effect.done(), instance.Root)
+    instance.new(
+      [],
+      [fixtures.key("ns/x")],
+      effect.done(),
+      instance.Root,
+      "first",
+    )
   let second =
-    instance.new([], [fixtures.key("ns/x")], effect.done(), instance.Root)
+    instance.new(
+      [],
+      [fixtures.key("ns/x")],
+      effect.done(),
+      instance.Root,
+      "second",
+    )
   let env_state =
     env.empty()
     |> env.put_inactive(fixtures.id("first"), first)
@@ -367,7 +379,7 @@ pub fn dependency_value_write_and_undo_test() {
     == Ok(fixtures.value("d1"))
   assert consistency.inconsistencies(env_state) == []
   let #(env_state, _) =
-    step.step(env_state, protocol.Retire(fixtures.id("C")), 80)
+    driver.step(env_state, protocol.Retire(fixtures.id("C")), 80)
   assert env.has_instance(env_state, fixtures.id("C"))
   assert fixtures.read_table(query.visible_services(
       env_state,
@@ -391,7 +403,11 @@ pub fn dependency_reads_follow_previous_writes_test() {
     changes.delta(service_table, [#(fixtures.key("ns/d"), fixtures.entry("d1"))])
   let iter =
     effect.from_fn(fn() {
-      Some(effect.Yield(first, None, effect.from_fn(fn() { None })))
+      Some(
+        effect.Yield(first, effect.no_effect(), fn(_) {
+          effect.from_fn(fn() { None })
+        }),
+      )
     })
   let consumer =
     fixtures.component_with_effect([fixtures.key("ns/d")], provides, iter)
@@ -426,11 +442,13 @@ pub fn instantiate_child_and_retire_cascade_test() {
               |> identity.name_to_string
             let assert Ok(service_table) =
               values.verify(parent_provides, fixtures.table([#("ns/p", raw)]))
-            Some(effect.Yield(
-              changes.table_only(service_table),
-              None,
-              effect.done(),
-            ))
+            Some(
+              effect.Yield(
+                changes.table_only(service_table),
+                effect.no_effect(),
+                fn(_) { effect.done() },
+              ),
+            )
           })
         }),
       )
@@ -455,7 +473,7 @@ pub fn instantiate_child_and_retire_cascade_test() {
     )
   assert consistency.inconsistencies(env_state) == []
   let #(env_state, _) =
-    step.step(env_state, protocol.Retire(fixtures.id("P")), 120)
+    driver.step(env_state, protocol.Retire(fixtures.id("P")), 120)
   assert env.has_instance(env_state, fixtures.id("P"))
   let child_after = inactive_instance(env_state, child_id)
   assert child_after.data.retired
@@ -547,7 +565,7 @@ pub fn undeclared_dependency_write_is_rejected_test() {
       ]),
     ])
   let #(env_state, actions) =
-    step.step(env.empty(), protocol.Insert(fixtures.id("C"), bad), 20)
+    driver.step(env.empty(), protocol.Insert(fixtures.id("C"), bad), 20)
   assert actions
     == [
       protocol.Reject(protocol.UndeclaredDependencyKey(

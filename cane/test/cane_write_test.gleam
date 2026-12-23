@@ -1,12 +1,12 @@
 import cane/kernel/env
 import cane/kernel/operations
 import cane/kernel/query
-import cane/kernel/step
 import cane/model/changes
 import cane/model/effect.{type Component}
 import cane/model/protocol
 import cane/model/values
 import gleam/dict
+import support/driver
 import support/fixtures
 
 fn insert(
@@ -14,7 +14,7 @@ fn insert(
   raw_name: String,
   component: Component,
 ) -> #(env.Env, List(protocol.Action)) {
-  step.step(env_state, protocol.Insert(fixtures.id(raw_name), component), 80)
+  driver.step(env_state, protocol.Insert(fixtures.id(raw_name), component), 80)
 }
 
 pub fn write_outside_own_provides_is_rejected_test() {
@@ -26,7 +26,7 @@ pub fn write_outside_own_provides_is_rejected_test() {
     ])
   let component = fixtures.component_with_effect([], narrow, iter)
   let #(env_state, actions) =
-    step.step(env.empty(), protocol.Insert(fixtures.id("C"), component), 20)
+    driver.step(env.empty(), protocol.Insert(fixtures.id("C"), component), 20)
   assert actions
     == [
       protocol.Reject(protocol.UndeclaredKey(
@@ -171,11 +171,11 @@ pub fn forged_provider_view_is_rejected_test() {
   let consumer = fixtures.simple_component([shared], c_key, "c-value")
   let consumer_id = fixtures.id_in("a", "C")
   let #(env_state, _) =
-    step.step(env.empty(), protocol.Insert(provider_a_id, provider_a), 80)
+    driver.step(env.empty(), protocol.Insert(provider_a_id, provider_a), 80)
   let #(env_state, _) =
-    step.step(env_state, protocol.Insert(provider_b_id, provider_b), 80)
+    driver.step(env_state, protocol.Insert(provider_b_id, provider_b), 80)
   let #(env_state, _) =
-    step.step(env_state, protocol.Insert(consumer_id, consumer), 80)
+    driver.step(env_state, protocol.Insert(consumer_id, consumer), 80)
   let forged = dict.from_list([#(shared, provider_b_id)])
   assert operations.write_dependencies(env_state, consumer_id, forged, [
       values.SetEntry(shared, fixtures.entry("a-new")),
@@ -208,7 +208,7 @@ pub fn unbound_instance_write_is_rejected_test() {
   let consumer = fixtures.simple_component([d, missing], c_key, "c-value")
   let #(env_state, _) = insert(env.empty(), "D", provider)
   let #(env_state, actions) =
-    step.step(env_state, protocol.Insert(consumer_id, consumer), 80)
+    driver.step(env_state, protocol.Insert(consumer_id, consumer), 80)
   assert actions == []
   let providers = dict.from_list([#(d, provider_id)])
   assert operations.write_dependencies(env_state, consumer_id, providers, [

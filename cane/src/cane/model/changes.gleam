@@ -4,13 +4,15 @@ import cane/model/values.{
 }
 import gleam/dict
 import gleam/list
+import gleam/option.{type Option, None, Some}
 
 /// 一次迭代对状态构造的新数据（论文的 δ）：自身完整新服务表 σ'_n，
-/// 以及声明的依赖键处在提供者服务表上构造的新条目。
+/// 声明的依赖键处在提供者服务表上构造的新条目，以及可选的 Custom 补偿。
 pub type IterationDelta {
   IterationDelta(
     service_table: ServiceTable,
     dependency_entries: List(#(ServiceKey, ServiceEntry)),
+    custom: Option(fn() -> Nil),
   )
 }
 
@@ -22,18 +24,36 @@ pub fn delta(
   IterationDelta(
     service_table: service_table,
     dependency_entries: dependency_entries,
+    custom: None,
+  )
+}
+
+/// 在已校验服务表上构造一次迭代 delta，并附带组件自定义补偿。
+pub fn delta_with_custom(
+  service_table: ServiceTable,
+  dependency_entries: List(#(ServiceKey, ServiceEntry)),
+  custom: fn() -> Nil,
+) -> IterationDelta {
+  IterationDelta(
+    service_table: service_table,
+    dependency_entries: dependency_entries,
+    custom: Some(custom),
   )
 }
 
 /// 仅构造自身服务表变化的 delta。
 pub fn table_only(service_table: ServiceTable) -> IterationDelta {
-  IterationDelta(service_table: service_table, dependency_entries: [])
+  IterationDelta(
+    service_table: service_table,
+    dependency_entries: [],
+    custom: None,
+  )
 }
 
 /// 取回 delta 的自身服务表。
 pub fn service_table(delta: IterationDelta) -> ServiceTable {
   case delta {
-    IterationDelta(service_table, _) -> service_table
+    IterationDelta(service_table, _, _) -> service_table
   }
 }
 
@@ -42,7 +62,14 @@ pub fn dependency_entries(
   delta: IterationDelta,
 ) -> List(#(ServiceKey, ServiceEntry)) {
   case delta {
-    IterationDelta(_, dependency_entries) -> dependency_entries
+    IterationDelta(_, dependency_entries, _) -> dependency_entries
+  }
+}
+
+/// 取回 delta 附带的 Custom 补偿。
+pub fn custom(delta: IterationDelta) -> Option(fn() -> Nil) {
+  case delta {
+    IterationDelta(_, _, custom) -> custom
   }
 }
 

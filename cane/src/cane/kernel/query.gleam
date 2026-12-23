@@ -4,7 +4,7 @@ import cane/kernel/env.{
 }
 import cane/kernel/instance.{
   type Active, type Inactive, type Instance, type InstanceData, active_parts,
-  loading_parts, unloading_parts,
+  loading_parts, loading_pending, unloading_parts,
 }
 import cane/model/identity.{
   type InstanceId, type Namespace, type ServiceKey, id_namespace, instance_id,
@@ -108,8 +108,8 @@ pub fn entry_providers(entry: Entry) -> Option(Providers) {
   case entry {
     InactiveEntry(_) -> None
     LoadingEntry(instance) -> {
-      let #(_, _, providers) = loading_parts(instance)
-      Some(providers)
+      let #(_, _, committed) = loading_parts(instance)
+      Some(committed)
     }
     ActiveEntry(instance) -> {
       let #(_, providers) = active_parts(instance)
@@ -162,12 +162,22 @@ pub fn has_dependents(env: Env, id: InstanceId) -> Bool {
   |> list.any(fn(entry) { entry_depends_on(id, entry.0, entry.1) })
 }
 
+pub fn dependents(env: Env, id: InstanceId) -> List(InstanceId) {
+  env.all_entries(env)
+  |> list.filter_map(fn(entry) {
+    case entry_depends_on(id, entry.0, entry.1) {
+      True -> Ok(entry.0)
+      False -> Error(Nil)
+    }
+  })
+}
+
 fn inactive_settled(
   env: Env,
   id: InstanceId,
   instance: Instance(Inactive),
 ) -> Bool {
-  case instance.data.failure {
+  case instance.data.outcome {
     Some(_) -> True
     None ->
       case required_providers_for(env, id, instance.data) {
@@ -182,7 +192,7 @@ fn active_settled(
   id: InstanceId,
   instance: Instance(Active),
 ) -> Bool {
-  case instance.data.failure {
+  case instance.data.outcome {
     Some(_) -> True
     None -> {
       let #(_, providers) = active_parts(instance)
@@ -194,16 +204,50 @@ fn active_settled(
   }
 }
 
+fn entry_settled(env: Env, id: InstanceId, entry: Entry) -> Bool {
+  case entry {
+    InactiveEntry(instance) -> inactive_settled(env, id, instance)
+    ActiveEntry(instance) -> active_settled(env, id, instance)
+    LoadingEntry(_) -> False
+    UnloadingEntry(_) -> False
+  }
+}
+
 pub fn is_settled(env: Env) -> Bool {
   env.all_entries(env)
+  |> list.all(fn(entry) { entry_settled(env, entry.0, entry.1) })
+}
+
+fn dependents_quiescent(env: Env, id: InstanceId) -> Bool {
+  env.all_entries(env)
   |> list.all(fn(entry) {
-    case entry.1 {
-      InactiveEntry(instance) -> inactive_settled(env, entry.0, instance)
-      ActiveEntry(instance) -> active_settled(env, entry.0, instance)
-      LoadingEntry(_) -> False
-      UnloadingEntry(_) -> False
+    case entry_depends_on(id, entry.0, entry.1) {
+      True -> entry_quiescent(env, entry.0, entry.1)
+      False -> True
     }
   })
+}
+
+fn entry_quiescent(env: Env, id: InstanceId, entry: Entry) -> Bool {
+  case entry {
+    LoadingEntry(instance) ->
+      case loading_pending(instance) {
+        Some(_) -> True
+        None -> False
+      }
+    UnloadingEntry(_) ->
+      case has_dependents(env, id) {
+        True -> dependents_quiescent(env, id)
+        False -> False
+      }
+    other -> entry_settled(env, id, other)
+  }
+}
+
+/// 内核当前无法再推进的状态：已稳定，或加载实例的副作用已交给 runtime 等待结果。
+pub fn is_quiescent(env: Env) -> Bool {
+  env.all_entries(env)
+  |> list.all(fn(entry) { entry_quiescent(env, entry.0, entry.1) })
 }
 
 fn find_entry(env: Env, id: InstanceId) -> Result(Entry, Nil) {

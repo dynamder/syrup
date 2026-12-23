@@ -1,6 +1,5 @@
 import cane/kernel/env
 import cane/kernel/query
-import cane/kernel/step
 import cane/model/changes
 import cane/model/effect
 import cane/model/identity
@@ -8,11 +7,12 @@ import cane/model/protocol
 import cane/model/values
 import gleam/dynamic
 import gleam/option.{None, Some}
+import support/driver
 import support/fixtures
 
 fn active_pair() -> env.Env {
   let #(env_state, _) =
-    step.step(
+    driver.step(
       env.empty(),
       protocol.Insert(
         fixtures.id("provider"),
@@ -21,7 +21,7 @@ fn active_pair() -> env.Env {
       30,
     )
   let #(env_state, _) =
-    step.step(
+    driver.step(
       env_state,
       protocol.Insert(
         fixtures.id("consumer"),
@@ -41,7 +41,7 @@ fn insert_with_id(
   id: identity.InstanceId,
   component: effect.Component,
 ) -> env.Env {
-  let #(next, _) = step.step(env_state, protocol.Insert(id, component), 80)
+  let #(next, _) = driver.step(env_state, protocol.Insert(id, component), 80)
   next
 }
 
@@ -93,7 +93,7 @@ pub fn dependents_and_settled_test() {
   assert !query.has_dependents(env_state, fixtures.id("consumer"))
   assert query.is_settled(env_state)
   let #(pending, _) =
-    step.step(
+    driver.step(
       env_state,
       protocol.Insert(
         fixtures.id("pending"),
@@ -118,7 +118,11 @@ pub fn read_passes_metadata_to_entry_test() {
     values.verify([shared], fixtures.entry_table([#("ns/echo", echo_entry)]))
   let provider_iter =
     effect.from_fn(fn() {
-      Some(effect.Yield(changes.table_only(table), None, effect.done()))
+      Some(
+        effect.Yield(changes.table_only(table), effect.no_effect(), fn(_) {
+          effect.done()
+        }),
+      )
     })
   let provider = fixtures.component_with_effect([], [shared], provider_iter)
   let env_state =
@@ -159,7 +163,7 @@ pub fn read_undeclared_dependency_is_rejected_test() {
 pub fn read_declared_but_unavailable_dependency_is_rejected_test() {
   let declared = fixtures.key("ns/d")
   let #(env_state, _) =
-    step.step(
+    driver.step(
       env.empty(),
       protocol.Insert(
         fixtures.id("pending"),

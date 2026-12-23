@@ -61,6 +61,12 @@ pub type ReadError =
 pub type IterationStep =
   effect.IterationStep
 
+pub type SideEffect =
+  effect.SideEffect
+
+pub type Continuation =
+  effect.Continuation
+
 pub type Iterator =
   effect.Iterator
 
@@ -69,6 +75,9 @@ pub type Component =
 
 pub type Parent =
   instance.Parent
+
+pub type PendingStep =
+  instance.PendingStep
 
 pub type InstanceData =
   instance.InstanceData

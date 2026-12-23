@@ -1,18 +1,32 @@
 import cane/model/changes.{type IterationDelta}
 import cane/model/identity.{type InstanceId, type ServiceKey}
+import gleam/dynamic.{type Dynamic}
 import gleam/option.{type Option, None, Some}
+
+/// 外部副作用：由 runtime 执行，结果经 continuation 喂回迭代器。
+pub type SideEffect =
+  fn() -> Dynamic
+
+/// 拿到副作用结果后如何继续：返回下一次迭代器。
+pub type Continuation =
+  fn(Dynamic) -> Iterator
 
 /// 一次迭代的结果。
 pub type IterationStep {
-  /// 本步构造的新状态数据（IterationDelta）、可选的 Custom 补偿与下一步迭代器
-  /// （终止传 done()）。
-  Yield(delta: IterationDelta, custom: Option(fn() -> Nil), next: Iterator)
+  /// 本步要改的 Env（delta 带可选 Custom 补偿）、要执行的外部副作用、
+  /// 拿到结果后继续的 continuation（终止传 done()）。
+  Yield(delta: IterationDelta, effect: SideEffect, next: Continuation)
   /// 实例化一个子组件（Def 52）：内核按 O-Insert 在新鲜名字上插入，parent 为
   /// 当前实例，并把抽到的身份交给 continuation；实例化子实例的撤销由内核推导为
   /// 对该子实例的退役（RetireInstance）。
   Instantiate(component: Component, next: fn(InstanceId) -> Iterator)
   /// 本步失败并携带原因。
   Raise(reason: String)
+}
+
+/// 不执行任何外部操作的副作用，返回空值。
+pub fn no_effect() -> SideEffect {
+  fn() { dynamic.string("") }
 }
 
 /// 组件 effect 的迭代器。带 owner 校验：next 只接受 owner 自身。
@@ -66,11 +80,16 @@ fn run_next(
   }
 }
 
-/// 组件声明的依赖、提供的服务键与 effect 迭代器。
+/// 组件声明的依赖、提供的服务键、effect 迭代器与组件身份。
+/// 身份用于祖先链再实例化检测：同一身份不能沿祖先链再次实例化；
+/// 不同组件即使依赖与提供键相同也应使用不同身份。
 pub type Component {
   Component(
     deps: List(ServiceKey),
     provides: List(ServiceKey),
     effect: Iterator,
+    /// 祖先链再实例化按身份判定；组件作者必须保证身份集合有限且稳定，
+    /// 否则 spec 第 37 条「名字集有限」前提不成立、终止性不保证。
+    identity: String,
   )
 }

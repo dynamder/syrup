@@ -32,6 +32,11 @@ pub fn name_to_string(name: InstanceName) -> String {
   }
 }
 
+/// 是否为内核生成的匿名名字（`$` 前缀）。
+pub fn is_generated(name: InstanceName) -> Bool {
+  string.starts_with(name_to_string(name), "$")
+}
+
 /// 命名空间；`global()` 是 Env 根节点，其余为叶子节点。
 pub opaque type Namespace {
   Global

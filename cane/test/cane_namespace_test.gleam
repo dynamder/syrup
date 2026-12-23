@@ -2,13 +2,13 @@ import cane/kernel/env.{type Env, ActiveEntry, InactiveEntry}
 import cane/kernel/instance
 import cane/kernel/operations
 import cane/kernel/query
-import cane/kernel/step
 import cane/model/effect.{type Component}
 import cane/model/identity.{type InstanceId, id_namespace}
 import cane/model/protocol
 import gleam/list
 import gleam/option.{None, Some}
 import support/consistency
+import support/driver
 import support/fixtures
 
 fn insert(
@@ -16,7 +16,7 @@ fn insert(
   id: InstanceId,
   component: Component,
 ) -> #(Env, List(protocol.Action)) {
-  step.step(env_state, protocol.Insert(id, component), 80)
+  driver.step(env_state, protocol.Insert(id, component), 80)
 }
 
 fn has_reject(actions: List(protocol.Action)) -> Bool {
@@ -142,7 +142,7 @@ pub fn self_dependency_is_rejected_test() {
   let key = fixtures.key("ns/self")
   let component = fixtures.simple_component([key], key, "self-value")
   let #(env_state, actions) =
-    step.step(env.empty(), protocol.Insert(id, component), 20)
+    driver.step(env.empty(), protocol.Insert(id, component), 20)
   assert actions == [protocol.Reject(protocol.SelfDependency(id, key))]
   assert !env.has_instance(env_state, id)
 }
@@ -157,7 +157,7 @@ pub fn dependency_cycle_is_rejected_test() {
   assert env.has_instance(env_state, a_id)
   let component_b = fixtures.simple_component([key_a], key_b, "b-value")
   let #(env_state, actions) =
-    step.step(env_state, protocol.Insert(b_id, component_b), 20)
+    driver.step(env_state, protocol.Insert(b_id, component_b), 20)
   assert actions == [protocol.Reject(protocol.DependencyCycle(b_id, key_a))]
   assert !env.has_instance(env_state, b_id)
   assert env.has_instance(env_state, a_id)
@@ -169,8 +169,8 @@ pub fn consistency_scopes_overlap_by_namespace_test() {
   let beta_first = fixtures.id_in("beta", "first")
   let alpha_second = fixtures.id_in("alpha", "second")
   let key = fixtures.key("ns/x")
-  let first = instance.new([], [key], effect.done(), instance.Root)
-  let second = instance.new([], [key], effect.done(), instance.Root)
+  let first = instance.new([], [key], effect.done(), instance.Root, "first")
+  let second = instance.new([], [key], effect.done(), instance.Root, "second")
   let env_state =
     env.empty()
     |> env.put_inactive(alpha_first, first)
@@ -180,7 +180,7 @@ pub fn consistency_scopes_overlap_by_namespace_test() {
     env_state
     |> env.put_inactive(
       alpha_second,
-      instance.new([], [key], effect.done(), instance.Root),
+      instance.new([], [key], effect.done(), instance.Root, "duplicate"),
     )
   assert list.any(consistency.inconsistencies(overlapping), fn(violation) {
     case violation {
@@ -202,7 +202,7 @@ pub fn duplicate_provider_in_same_namespace_is_rejected_test() {
       fixtures.simple_component([], key, "first-value"),
     )
   let #(env_state, actions) =
-    step.step(
+    driver.step(
       env_state,
       protocol.Insert(
         second_id,
@@ -227,7 +227,7 @@ pub fn duplicate_name_in_same_namespace_is_rejected_test() {
       fixtures.simple_component([], original_key, "original-value"),
     )
   let #(env_state, actions) =
-    step.step(
+    driver.step(
       env_state,
       protocol.Insert(
         id,
@@ -250,20 +250,22 @@ pub fn duplicate_name_in_same_namespace_is_rejected_test() {
 
 pub fn instantiate_places_child_in_parent_namespace_test() {
   let parent_id = fixtures.id_in("alpha", "parent")
-  let #(env_state, _) =
-    insert(
-      env.empty(),
-      parent_id,
-      fixtures.simple_component([], fixtures.key("ns/parent"), "parent-value"),
-    )
   let child_component =
     fixtures.simple_component([], fixtures.key("ns/child"), "child-value")
-  let assert Ok(#(after_child, child_id)) =
-    operations.instantiate(env_state, parent_id, child_component)
+  let parent_iter =
+    effect.from_fn(fn() {
+      Some(effect.Instantiate(child_component, fn(_id) { effect.done() }))
+    })
+  let parent =
+    fixtures.component_with_effect([], [fixtures.key("ns/parent")], parent_iter)
+  let #(env_state, _) = insert(env.empty(), parent_id, parent)
+  let child_id =
+    identity.instance_id(fixtures.namespace("alpha"), identity.generated(0))
   assert id_namespace(child_id) == fixtures.namespace("alpha")
-  assert env.has_instance(after_child, child_id)
-  assert env.node(after_child, fixtures.namespace("alpha")).next_generated == 1
-  assert env.node(after_child, fixtures.global()).next_generated == 0
+  assert env.has_instance(env_state, child_id)
+  assert env.has_instance(env_state, parent_id)
+  assert env.node(env_state, fixtures.namespace("alpha")).next_generated == 1
+  assert env.node(env_state, fixtures.global()).next_generated == 0
 }
 
 pub fn insert_anonymous_places_instance_in_given_namespace_test() {
