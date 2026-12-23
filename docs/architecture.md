@@ -6,7 +6,7 @@
 
 | 路径 | 职责 |
 |---|---|
-| `cane/src/cane.gleam` | 只做公共类型别名：`InvalidName`/`InstanceName`、`InvalidKey`/`ServiceKey`、`ServiceValue`、`Table`/`Providers`、`Undo`/`Update`/`UndeclaredKey`、`Context`/`Step`/`Iterator`/`Component`、`Parent`/`InstanceData`/`Instance`、`Env`、`Event`/`Error`/`Action`、`Violation`、`InterruptBranch` |
+| `cane/src/cane.gleam` | 只做公共类型别名：`InvalidName`/`InstanceName`、`InvalidKey`/`ServiceKey`、`ServiceValue`、`Table`/`Providers`、`Undo`/`Update`/`Change`/`UndeclaredKey`、`Context`/`Step`/`Iterator`/`Component`、`Parent`/`InstanceData`/`Instance`、`Env`、`Event`/`Error`/`Action`、`Violation`、`InterruptBranch` |
 | `cane/src/cane/model/` | 数据与接口层：标识、值、更新/撤回、effect、协议 |
 | `cane/src/cane/kernel/` | 内核：实例、环境、查询、状态转换、驱动循环、不变量检查 |
 | `cane/test/cane_test.gleam` | `gleeunit.main()` |
@@ -37,45 +37,45 @@
 |---|---|
 | `model/identity` | `InstanceName`（opaque；`name` 拒收空串与 `$` 前缀，`generated` 生成 `$<index>`，`name_to_string`）、`InvalidName`；`ServiceKey`（opaque；`key` 按第一个 `/` 切分并校验两侧非空且无空白，`key_to_string`）、`InvalidKey` |
 | `model/values` | `ServiceValue`（opaque；`new`/`to_string`）、`Table = Dict(ServiceKey, ServiceValue)`（`sorted_keys`）、`Providers = Dict(ServiceKey, InstanceName)`（`empty`/`get`/`same`） |
-| `model/changes` | `Update`（opaque；`new` 构造即校验 `dom(table) ⊆ provides`，`empty`/`provides`/`table`/`matches_provides`）、`UndeclaredKey`；`Undo`（`Withdraw`/`Restore`/`Custom`，`written_keys`/`apply`/`apply_all`） |
-| `model/effect` | `Context`（opaque；`new`/`name`/`bindings`/`dep_values`/`dep_value`）、`Step`（`Yield`/`Raise`）、`Iterator`（opaque：owner 校验；`from_fn`/`done`/`owned_by`/`next`）、`Component(deps, provides, effect)` |
-| `model/protocol` | `Event`（`Insert`/`InsertAnonymous`/`Retire`/`Remove`）、`Error`、`Action`（`ExposeService`/`UnexposeService`/`RunUndo`/`StopComponent`/`Reject`） |
+| `model/changes` | `Update`（opaque；`new` 构造即校验 `dom(table) ⊆ provides`，`empty`/`set_value`/`provides`/`table`/`matches_provides`）、`UndeclaredKey`；`Change`（`update` + `dependency_values`，`change`/`update_only`/`update`/`dependency_values`）；`Undo`（`Withdraw`/`Restore`/`RestoreDependency`/`RetireInstance`/`Custom`，`written_keys`/`apply`/`apply_all`） |
+| `model/effect` | `Context`（opaque；`new`/`name`/`bindings`/`dep_values`/`dep_value`）、`Step`（`Yield(Change, Undo, Iterator)` / `Instantiate(Component, fn(InstanceName) -> Iterator)` / `Raise`）、`Iterator`（opaque：owner 校验；`from_fn`/`done`/`owned_by`/`next`）、`Component(deps, provides, effect)` |
+| `model/protocol` | `Event`（`Insert`/`InsertChild`/`InsertAnonymous`/`Retire`/`Remove`）、`Error`（含 `UndeclaredDependencyKey`/`UnboundDependency`/`InvalidUndo`）、`Action`（`ExposeService`/`UnexposeService`/`RunUndo`/`StopComponent`/`Reject`） |
 | `kernel/instance` | 阶段 `Inactive` / `Loading(remaining, undo, providers)` / `Active(undo, providers)` / `Unloading(undo, providers)`、`Parent`（`Root`/`Child`）、`InstanceData`、`Instance(phase)`、`new`/`retire` 与各阶段 parts 访问器 |
 | `kernel/env` | `Env`（按阶段分 `inactive`/`loading`/`active`/`unloading` 四张表，加 `next_generated`）、`Entry`；`empty`/`find`/`has_name`/`has_child`/`all_entries`/按阶段 put·remove/`next_name` |
 | `kernel/query` | 只读查询：`visible_services`/`provider_of`/`deps_satisfied`/`required_providers`/`entry_providers`/`has_dependents`/`is_settled`/`dep_values`/`context_for`/`is_installed` |
-| `kernel/operations` | 状态转换：`insert`/`insert_anonymous`/`retire`/`remove`，加载阶段 `start_loading`/`apply_step`/`complete_loading`/`interrupt_loading`/`abort_loading`/`fail_loading`，停供 `stop_providing`/`finish_unloading` |
+| `kernel/operations` | 状态转换：`insert`/`insert_child`/`insert_anonymous`/`instantiate`/`retire`/`remove`，加载阶段 `start_loading`/`apply_step`/`apply_instantiate`/`complete_loading`/`interrupt_loading`/`interrupt_instantiate`/`abort_loading`/`fail_loading`，停供 `stop_providing`/`finish_unloading` |
 | `kernel/step` | `InterruptBranch`（`Land`/`Abort`）、`step`/`step_with`、内部轮次调度 |
 | `kernel/invariant` | `Violation`（`ParentMissing`/`ProvisionOverlap`/`CommittedNotTotal`/`CommittedTargetMissing`/`CommittedTargetInactive`）、`violations` |
 
 opaque 只用于必须守护构造不变量的类型：`InstanceName`/`ServiceKey`（构造即校验）、`ServiceValue`、`Update`（保证 `dom(σ_n) ⊆ p_n` 只能经校验入口成立；`InstanceData.bindings` 直接存 `Update`，不再维护第二份 `Bindings`）、`Context`（只能经 `effect.new` 或 `query.context_for` 装配）、`Iterator`（owner 校验，`effect.next` 只接受与 owner 同名的 Context）。
 
-## 4. Context 语义（读依赖值）
+## 4. Context 语义（读写依赖值）
 
 `Context` 由 `model/effect.gleam` 定义，四个字段：`name`（当前实例名）、`bindings`（当前绑定表 `Table`）、`providers`（ω，已提交解析）、`dep_values`（`σ_m | d_n` 投影）。访问器为 `effect.name`/`bindings`/`dep_values`/`dep_value`（单键读取，未声明、未解析或提供者缺席时返回 `None`）。
 
 - **装配单一入口**：有 `Env` 时唯一入口是 `query.context_for(env, name, providers) -> Result(Context, Error)`：先 `env.find`，未知名字返回 `Error(UnknownInstance)` 而非静默；再用实例的绑定表、`deps` 与传入的 committed `providers` 调 `effect.new/4`。内核 `kernel/step.gleam` 的探测路径都经它装配。
 - **`effect.new/4` 只用于无 `Env` 的合成场景**（如 `cane_data_test.gleam` 中的测试上下文）。
 - **读经 committed ω**：`query.dep_values` 对每个 `k ∈ deps` 在 `providers` 中找提供者 `m`，再读 `m` 当前 `Update` 的表中的 `k`；键域恰为 `deps`（重复只算一次）。`providers` 无 `k`、提供者不在注册表或提供者表无 `k` 时该键缺席——不 panic、不报错，缺席是合法常态；纯读，不写状态。
-- **写依赖键仍不提供**：`Update` 只替换自身绑定；`kernel/operations` 核对 `changes.matches_provides(update, provides)` 且 `changes.written_keys` ⊆ `provides`，不提供跨表写。
+- **依赖键构造新值（Def 55(1) / Def 56）**：`Yield` 的 `Change` 携带 `dependency_values: List(#(ServiceKey, ServiceValue))`；内核核对每个键 ∈ `deps`、提供者存在于 committed `providers` 且当前表已绑定该键，然后把新值写入提供者实例的 `Update`（`env.set_update`），并按 LIFO 自动生成 `RestoreDependency(key, old_value)` 撤回项。组件不能在 `Yield.undo` 中自带 `RetireInstance`（`InvalidUndo`）；`Update`/`Undo` 仍只允许自身键在 `provides` 内。
 
 ## 5. 状态转换与驱动
 
 九条规则与 §4.4 `fail` 的纯函数都在 `kernel/operations.gleam`；规则语义见 `docs/design.md`，此处只记落点与契约：
 
-- 编排：`insert`（O-Insert；依次拒绝组件内重复依赖键/提供键 `DuplicateKeyInComponent`、重名 `DuplicateName`、与全部已登记实例（含 Inactive/retired）的提供键冲突 `DuplicateProvider`；建 `Inactive` 实例、`parent: Root`、`effect: effect.owned_by(effect, name)`）、`insert_anonymous`（名字由 `env.next_name` 取得并递增计数器，失败不递增）、`retire`（O-Retire；只置 `retired`，幂等、不级联）、`remove`（O-Remove；前提 retired、Inactive、绑定表空、无子实例，对应 `NotRetired`/`NotInactive`/`BindingsNotEmpty`/`RemovingWithChildren`）。
-- 生命周期：`start_loading`（L-Begin；Inactive、error-free、`required_providers` 为 `Some(ω)` → `Loading(owned effect, [], ω)`，无 Action）、`apply_step`（L-Iter；Loading 且 target=ω，校验 update/undo 键后 `bindings := update`、undo 前插栈、`remaining := owned_by(next, name)`，无 Action）、`complete_loading`（终止步；Loading 且 target=ω → Active，按 `values.sorted_keys` 发出 `ExposeService(key, name)`）、`interrupt_loading`（L-Divert landing；Loading 且 target≠ω，`Some(#(update, undo))` 时应用并前插 undo，→ Unloading，无 Action）、`abort_loading`（L-Divert abort；不调用迭代器，→ Unloading，无 Action）、`stop_providing`（L-Leave；Active 且 target≠ω → Unloading，按 `values.sorted_keys` 发出 `UnexposeService(key, name)`）、`finish_unloading`（L-Unload；Unloading 且 `¬has_dependents`，用 `changes.apply_all` 复原表并经 `changes.new` 校验，按栈顺序发出 `RunUndo(name, undo)` 再发 `StopComponent(name)`，→ Inactive 并丢弃 ω）、`fail_loading`（§4.4；Loading 时记 `failure: Some(reason)`、→ Unloading，不应用本步 update/undo，无 Action）。
-- **驱动轮次**：`kernel/step.gleam` 的 `step_with(env, event, branch, fuel)` 先 `apply_event`（`Insert`→`operations.insert`、`InsertAnonymous`→`operations.insert_anonymous`、`Retire`→`operations.retire`、`Remove`→`operations.remove`），再反复执行四阶段直到 `query.is_settled`：`leave_phase` → `unload_phase` → `begin_phase` → `probe_phase`；各阶段按实例名字升序扫描，Action 顺序为 `leave`→`unload`→`begin`→`probe`。`step(env, event, fuel)` 等价于 `step_with(env, event, Land, fuel)`。
+- 编排：`insert`（O-Insert 根实例）、`insert_child`（O-Insert 子实例，`parent = Child(parent)`，父不存在返回 `UnknownInstance`；`Event.InsertChild` 走此入口）、`insert_anonymous`（名字由 `env.next_name` 取得并递增计数器，失败不递增）、`instantiate`（Def 52：为迭代器实例化子组件抽取 `$` 前缀的新鲜名字，`parent = Child(parent)`，返回子名字交给 continuation）、`retire`（O-Retire；只置 `retired`，幂等、不级联）、`remove`（O-Remove；前提 retired、Inactive、自身表空、无子实例，对应 `NotRetired`/`NotInactive`/`BindingsNotEmpty`/`RemovingWithChildren`）。O-Insert 依次拒绝组件内重复依赖键/提供键 `DuplicateKeyInComponent`、重名 `DuplicateName`、缺失父实例 `UnknownInstance`、与全部已登记实例（含 Inactive/retired）的提供键冲突 `DuplicateProvider`。
+- 生命周期：`start_loading`（L-Begin；Inactive、error-free、`required_providers` 为 `Some(ω)` → `Loading(owned effect, [], ω)`，无 Action）、`apply_step`（L-Iter；Loading 且 target=ω，校验 `Change` 自身 `Update`/依赖键写入与 `Undo` 后应用自身表与依赖值、撤回项连同自动生成的依赖恢复项前插栈、`remaining := owned_by(next, name)`，无 Action）、`apply_instantiate`（L-Iter 实例化；Loading 且 target=ω，插入子实例并把 `RetireInstance(child_name)` 前插栈、`remaining := owned_by(next(child_name), name)`，无 Action）、`complete_loading`（终止步；Loading 且 target=ω → Active，按 `values.sorted_keys` 发出 `ExposeService(key, name)`）、`interrupt_loading`（L-Divert landing；Loading 且 target≠ω，`Some(#(change, undo))` 时应用并前插 undo，→ Unloading，无 Action）、`interrupt_instantiate`（L-Divert landing 实例化；插入子实例并把 `RetireInstance(child_name)` 前插栈，→ Unloading，无 Action）、`abort_loading`（L-Divert abort；不调用迭代器、不插入子实例，→ Unloading，无 Action）、`stop_providing`（L-Leave；Active 且 target≠ω → Unloading，按 `values.sorted_keys` 发出 `UnexposeService(key, name)`）、`finish_unloading`（L-Unload；Unloading 且 `¬has_dependents`，按栈顺序对整个 `Env` 应用撤回：自身表 `Withdraw`/`Restore`、依赖键 `RestoreDependency` 写回提供者表、子实例 `RetireInstance` 置 retired；经 `changes.new` 校验自身表后 → Inactive 并丢弃 ω，按栈顺序发出 `RunUndo(name, undo)` 再发 `StopComponent(name)`）、`fail_loading`（§4.4；Loading 时记 `failure: Some(reason)`、→ Unloading，不应用本步 change/undo，无 Action）。
+- **驱动轮次**：`kernel/step.gleam` 的 `step_with(env, event, branch, fuel)` 先 `apply_event`（`Insert`→`operations.insert`、`InsertChild`→`operations.insert_child`、`InsertAnonymous`→`operations.insert_anonymous`、`Retire`→`operations.retire`、`Remove`→`operations.remove`），再反复执行四阶段直到 `query.is_settled`：`leave_phase` → `unload_phase` → `begin_phase` → `probe_phase`；各阶段按实例名字升序扫描，Action 顺序为 `leave`→`unload`→`begin`→`probe`。`step(env, event, fuel)` 等价于 `step_with(env, event, Land, fuel)`。
 - **fuel 单位为轮且必须显式传入**：`settle_loop` 在 `rounds < fuel` 时继续，否则返回 `StepLimitExceeded`；内核不检查迭代器闭包长度、不提供默认值。`step_with` 在事件或稳定化失败时回退输入 `env` 并只返回 `[Reject(err)]`。`Reject` 只由 `apply_event` 或 `settle_loop` 的错误产生；其余 Action 只由 `complete_loading`（`ExposeService`）、`stop_providing`（`UnexposeService`）、`finish_unloading`（`RunUndo`、`StopComponent`）产生。
 - **不变量**：`kernel/invariant.violations(env)` 只检查 Def 63 四条款：按实例/键名升序确定性输出 `ParentMissing`、`ProvisionOverlap`、`CommittedNotTotal`、`CommittedTargetMissing`、`CommittedTargetInactive`。
 
 ## 6. 测试
 
-当前测试聚焦核心场景（基线 **21 passed**）：
+当前测试聚焦核心场景（基线 **28 passed**）：
 
 - `cane_name_test.gleam`：实例名/服务键校验、匿名名生成、服务值往返。
 - `cane_data_test.gleam`：`Undo` 应用与 LIFO、`Update` 校验与空绑定表、`Iterator` owner/终止、`Env` 匿名命名、`Table` 排序。
 - `cane_query_test.gleam`：可见服务/提供者、依赖满足与 required providers、dependent 判定、静默判定、Context 读取依赖值。
-- `cane_scenario_test.gleam`：依赖图加载顺序与 Expose 顺序、退役提供者后按 A→B→C→D 卸载、remove 前提、failure 记录与不自动重试、加载中断 abort/land、不变量检测 provider overlap。
+- `cane_scenario_test.gleam`：依赖图加载顺序与 Expose 顺序、退役提供者后按 A→B→C→D 卸载、remove 前提、failure 记录与不自动重试、加载中断 abort/land、依赖键写入与撤回恢复、依赖值读取跟随写入、实例化子实例与父退役级联、实例化中断 abort/land、`InsertChild` 父指针、未声明依赖键写入拒绝、不变量检测 provider overlap。
 - `support/fixtures.gleam`：测试用 Component/Iterator/Table 构造。
 
 ## 7. 验收与门禁

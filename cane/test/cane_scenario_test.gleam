@@ -1,6 +1,7 @@
 import cane/kernel/env
 import cane/kernel/instance.{
-  type Instance, type Loading, active_parts, loading_parts, unloading_parts,
+  type Instance, type Loading, Child, active_parts, loading_parts,
+  unloading_parts,
 }
 import cane/kernel/invariant
 import cane/kernel/operations
@@ -174,6 +175,33 @@ pub fn failure_records_reason_and_does_not_retry_test() {
   assert !env.has_name(env_state, fixtures.name("F"))
 }
 
+pub fn insert_child_records_parent_test() {
+  let #(env_state, _) =
+    insert(
+      env.empty(),
+      "P",
+      fixtures.simple_component([], fixtures.key("ns/p"), "p-value"),
+    )
+  let child = fixtures.simple_component([], fixtures.key("ns/c"), "c-value")
+  let #(env_state, actions) =
+    step.step(
+      env_state,
+      protocol.InsertChild(fixtures.name("C"), fixtures.name("P"), child),
+      80,
+    )
+  assert expose_positions(actions) == ["C"]
+  let assert Ok(child_instance) = dict.get(env_state.active, fixtures.name("C"))
+  assert child_instance.data.parent == Child(fixtures.name("P"))
+  assert operations.insert_child(
+      env_state,
+      fixtures.name("missing"),
+      fixtures.name("X"),
+      child,
+    )
+    == Error(protocol.UnknownInstance(fixtures.name("missing")))
+  assert invariant.violations(env_state) == []
+}
+
 fn loading_consumer_with_changed_target() -> #(env.Env, Instance(Loading)) {
   let #(env_state, _) =
     insert(
@@ -214,13 +242,13 @@ pub fn interrupt_loading_land_keeps_step_for_rollback_test() {
   let #(remaining, _, required) = loading_parts(b_loading)
   let assert Ok(ctx) =
     query.context_for(env_state, fixtures.name("B"), required)
-  let assert Some(effect.Yield(update, undo, _)) = effect.next(remaining, ctx)
+  let assert Some(effect.Yield(change, undo, _)) = effect.next(remaining, ctx)
   let assert Ok(env_state) =
     operations.interrupt_loading(
       env_state,
       fixtures.name("B"),
       b_loading,
-      Some(#(update, undo)),
+      Some(#(change, undo)),
     )
   let assert Ok(unloading) = dict.get(env_state.unloading, fixtures.name("B"))
   let #(undo_stack, _) = unloading_parts(unloading)
@@ -254,4 +282,210 @@ pub fn invariant_detects_provider_overlap_test() {
       _ -> False
     }
   })
+}
+
+pub fn dependency_value_write_and_undo_test() {
+  let #(env_state, _) =
+    insert(
+      env.empty(),
+      "D",
+      fixtures.simple_component([], fixtures.key("ns/d"), "d0"),
+    )
+  let consumer =
+    fixtures.component_with_changes(
+      [fixtures.key("ns/d")],
+      [fixtures.key("ns/c")],
+      [
+        #(
+          fixtures.table([#("ns/c", "c1")]),
+          [#(fixtures.key("ns/d"), fixtures.value("d1"))],
+          changes.Withdraw(fixtures.key("ns/c")),
+        ),
+      ],
+    )
+  let #(env_state, actions) = insert(env_state, "C", consumer)
+  assert expose_positions(actions) == ["C"]
+  assert query.visible_services(env_state)
+    == fixtures.table([#("ns/d", "d1"), #("ns/c", "c1")])
+  let required = active_providers(env_state, "C")
+  let assert Ok(ctx) =
+    query.context_for(env_state, fixtures.name("C"), required)
+  assert effect.dep_value(ctx, fixtures.key("ns/d"))
+    == Some(fixtures.value("d1"))
+  assert invariant.violations(env_state) == []
+  let #(env_state, _) =
+    step.step(env_state, protocol.Retire(fixtures.name("C")), 80)
+  assert dict.has_key(env_state.inactive, fixtures.name("C"))
+  assert query.visible_services(env_state) == fixtures.table([#("ns/d", "d0")])
+  assert invariant.violations(env_state) == []
+}
+
+pub fn dependency_reads_follow_previous_writes_test() {
+  let #(env_state, _) =
+    insert(
+      env.empty(),
+      "D",
+      fixtures.simple_component([], fixtures.key("ns/d"), "d0"),
+    )
+  let provides = [fixtures.key("ns/c")]
+  let assert Ok(update) =
+    changes.new(provides, fixtures.table([#("ns/c", "c1")]))
+  let first =
+    changes.change(update, [#(fixtures.key("ns/d"), fixtures.value("d1"))])
+  let iter =
+    effect.from_fn(fn(_ctx) {
+      Some(effect.Yield(
+        first,
+        changes.Withdraw(fixtures.key("ns/c")),
+        effect.from_fn(fn(ctx) {
+          let assert Some(found) = effect.dep_value(ctx, fixtures.key("ns/d"))
+          assert found == fixtures.value("d1")
+          None
+        }),
+      ))
+    })
+  let consumer =
+    fixtures.component_with_effect([fixtures.key("ns/d")], provides, iter)
+  let #(env_state, _) = insert(env_state, "C", consumer)
+  assert dict.has_key(env_state.active, fixtures.name("C"))
+  assert query.visible_services(env_state)
+    == fixtures.table([#("ns/d", "d1"), #("ns/c", "c1")])
+  assert invariant.violations(env_state) == []
+}
+
+pub fn instantiate_child_and_retire_cascade_test() {
+  let child =
+    fixtures.simple_component([], fixtures.key("ns/child"), "child-value")
+  let parent_provides = [fixtures.key("ns/p")]
+  let parent_iter =
+    effect.from_fn(fn(_ctx) {
+      Some(
+        effect.Instantiate(child, fn(child_name) {
+          effect.from_fn(fn(_ctx) {
+            let raw = identity.name_to_string(child_name)
+            let assert Ok(update) =
+              changes.new(parent_provides, fixtures.table([#("ns/p", raw)]))
+            Some(effect.Yield(
+              changes.update_only(update),
+              changes.Withdraw(fixtures.key("ns/p")),
+              effect.done(),
+            ))
+          })
+        }),
+      )
+    })
+  let parent = fixtures.component_with_effect([], parent_provides, parent_iter)
+  let #(env_state, _) = insert(env.empty(), "P", parent)
+  assert dict.has_key(env_state.active, fixtures.name("P"))
+  let child_named = identity.generated(0)
+  assert dict.has_key(env_state.active, child_named)
+  let assert Ok(child_instance) = dict.get(env_state.active, child_named)
+  assert child_instance.data.parent == Child(fixtures.name("P"))
+  assert !child_instance.data.retired
+  assert query.visible_services(env_state)
+    == fixtures.table([
+      #("ns/p", "$0"),
+      #("ns/child", "child-value"),
+    ])
+  assert invariant.violations(env_state) == []
+  let #(env_state, _) =
+    step.step(env_state, protocol.Retire(fixtures.name("P")), 120)
+  assert dict.has_key(env_state.inactive, fixtures.name("P"))
+  let assert Ok(child_after) = dict.get(env_state.inactive, child_named)
+  assert child_after.data.retired
+  assert dict.is_empty(query.visible_services(env_state))
+  assert invariant.violations(env_state) == []
+  assert operations.remove(env_state, fixtures.name("P"))
+    == Error(protocol.RemovingWithChildren(fixtures.name("P")))
+  let assert Ok(env_state) = operations.remove(env_state, child_named)
+  let assert Ok(env_state) = operations.remove(env_state, fixtures.name("P"))
+  assert !env.has_name(env_state, child_named)
+  assert !env.has_name(env_state, fixtures.name("P"))
+}
+
+fn loading_instantiation_with_changed_target() -> #(
+  env.Env,
+  Instance(Loading),
+  Component,
+) {
+  let #(env_state, _) =
+    insert(
+      env.empty(),
+      "D",
+      fixtures.simple_component([], fixtures.key("ns/d"), "d-value"),
+    )
+  let child =
+    fixtures.simple_component([], fixtures.key("ns/child"), "child-value")
+  let parent_iter =
+    effect.from_fn(fn(_ctx) {
+      Some(effect.Instantiate(child, fn(_name) { effect.done() }))
+    })
+  let parent =
+    fixtures.component_with_effect(
+      [fixtures.key("ns/d")],
+      [fixtures.key("ns/p")],
+      parent_iter,
+    )
+  let assert Ok(env_state) =
+    operations.insert(env_state, fixtures.name("P"), parent)
+  let assert Ok(p_inactive) = dict.get(env_state.inactive, fixtures.name("P"))
+  let assert Ok(env_state) =
+    operations.start_loading(env_state, fixtures.name("P"), p_inactive)
+  let assert Ok(p_loading) = dict.get(env_state.loading, fixtures.name("P"))
+  let assert Ok(env_state) = operations.retire(env_state, fixtures.name("D"))
+  let assert Ok(d_active) = dict.get(env_state.active, fixtures.name("D"))
+  let assert Ok(#(env_state, _)) =
+    operations.stop_providing(env_state, fixtures.name("D"), d_active)
+  #(env_state, p_loading, child)
+}
+
+pub fn interrupt_instantiation_abort_does_not_insert_child_test() {
+  let #(env_state, p_loading, _child) =
+    loading_instantiation_with_changed_target()
+  let assert Ok(env_state) =
+    operations.abort_loading(env_state, fixtures.name("P"), p_loading)
+  assert dict.has_key(env_state.unloading, fixtures.name("P"))
+  assert !env.has_name(env_state, identity.generated(0))
+}
+
+pub fn interrupt_instantiation_land_inserts_child_for_retire_test() {
+  let #(env_state, p_loading, child) =
+    loading_instantiation_with_changed_target()
+  let assert Ok(env_state) =
+    operations.interrupt_instantiate(
+      env_state,
+      fixtures.name("P"),
+      p_loading,
+      child,
+    )
+  assert dict.has_key(env_state.inactive, identity.generated(0))
+  let assert Ok(p_unloading) = dict.get(env_state.unloading, fixtures.name("P"))
+  let #(undo_stack, _) = unloading_parts(p_unloading)
+  assert undo_stack == [changes.RetireInstance(identity.generated(0))]
+  let assert Ok(#(env_state, _)) =
+    operations.finish_unloading(env_state, fixtures.name("P"), p_unloading)
+  let assert Ok(child_after) =
+    dict.get(env_state.inactive, identity.generated(0))
+  assert child_after.data.retired
+}
+
+pub fn undeclared_dependency_write_is_rejected_test() {
+  let bad =
+    fixtures.component_with_changes([], [fixtures.key("ns/c")], [
+      #(
+        fixtures.table([#("ns/c", "c1")]),
+        [#(fixtures.key("ns/x"), fixtures.value("x"))],
+        changes.Withdraw(fixtures.key("ns/c")),
+      ),
+    ])
+  let #(env_state, actions) =
+    step.step(env.empty(), protocol.Insert(fixtures.name("C"), bad), 20)
+  assert actions
+    == [
+      protocol.Reject(protocol.UndeclaredDependencyKey(
+        fixtures.name("C"),
+        fixtures.key("ns/x"),
+      )),
+    ]
+  assert !env.has_name(env_state, fixtures.name("C"))
 }

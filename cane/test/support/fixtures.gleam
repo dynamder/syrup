@@ -1,4 +1,6 @@
-import cane/model/changes.{type Undo, Withdraw, new as update_new}
+import cane/model/changes.{
+  type Undo, Withdraw, change, new as update_new, update_only,
+}
 import cane/model/effect.{
   type Component, type Iterator, Component as ComponentCtor, Raise, Yield,
 }
@@ -41,7 +43,7 @@ pub fn make_effect(
     [head, ..rest] -> {
       let assert Ok(update) = update_new(provides, head.0)
       effect.from_fn(fn(_ctx) {
-        Some(Yield(update, head.1, make_effect(provides, rest)))
+        Some(Yield(update_only(update), head.1, make_effect(provides, rest)))
       })
     }
   }
@@ -57,6 +59,46 @@ pub fn component(
     provides: provides,
     effect: make_effect(provides, steps),
   )
+}
+
+pub fn make_change_effect(
+  provides: List(identity.ServiceKey),
+  steps: List(
+    #(values.Table, List(#(identity.ServiceKey, values.ServiceValue)), Undo),
+  ),
+) -> Iterator {
+  case steps {
+    [] -> effect.done()
+    [head, ..rest] -> {
+      let assert Ok(update) = update_new(provides, head.0)
+      let step = change(update, head.1)
+      effect.from_fn(fn(_ctx) {
+        Some(Yield(step, head.2, make_change_effect(provides, rest)))
+      })
+    }
+  }
+}
+
+pub fn component_with_changes(
+  deps: List(identity.ServiceKey),
+  provides: List(identity.ServiceKey),
+  steps: List(
+    #(values.Table, List(#(identity.ServiceKey, values.ServiceValue)), Undo),
+  ),
+) -> Component {
+  ComponentCtor(
+    deps: deps,
+    provides: provides,
+    effect: make_change_effect(provides, steps),
+  )
+}
+
+pub fn component_with_effect(
+  deps: List(identity.ServiceKey),
+  provides: List(identity.ServiceKey),
+  iter: Iterator,
+) -> Component {
+  ComponentCtor(deps: deps, provides: provides, effect: iter)
 }
 
 pub fn simple_component(

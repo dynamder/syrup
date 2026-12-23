@@ -1,7 +1,9 @@
 import cane/kernel/instance.{
   type Active, type Inactive, type Instance, type InstanceData, type Loading,
-  type Unloading, Child, Root,
+  type Unloading, Child, Instance as InstanceCtor,
+  InstanceData as InstanceDataCtor, Root,
 }
+import cane/model/changes.{type Update}
 import cane/model/identity.{type InstanceName, generated, name_to_string}
 import gleam/dict.{type Dict}
 import gleam/list
@@ -176,6 +178,40 @@ pub fn remove_active(env: Env, name: InstanceName) -> Env {
 
 pub fn remove_unloading(env: Env, name: InstanceName) -> Env {
   Env(..env, unloading: dict.delete(env.unloading, name))
+}
+
+fn with_update(instance: Instance(phase), update: Update) -> Instance(phase) {
+  case instance {
+    InstanceCtor(data, phase) ->
+      InstanceCtor(InstanceDataCtor(..data, bindings: update), phase)
+  }
+}
+
+/// 替换指定实例的 Update，保持其生命周期阶段不变。
+pub fn set_update(
+  env: Env,
+  name: InstanceName,
+  update: Update,
+) -> Result(Env, Nil) {
+  case dict.get(env.inactive, name) {
+    Ok(instance) -> Ok(put_inactive(env, name, with_update(instance, update)))
+    Error(Nil) ->
+      case dict.get(env.loading, name) {
+        Ok(instance) ->
+          Ok(put_loading(env, name, with_update(instance, update)))
+        Error(Nil) ->
+          case dict.get(env.active, name) {
+            Ok(instance) ->
+              Ok(put_active(env, name, with_update(instance, update)))
+            Error(Nil) ->
+              case dict.get(env.unloading, name) {
+                Ok(instance) ->
+                  Ok(put_unloading(env, name, with_update(instance, update)))
+                Error(Nil) -> Error(Nil)
+              }
+          }
+      }
+  }
 }
 
 pub fn next_name(env: Env) -> #(Env, InstanceName) {

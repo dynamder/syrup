@@ -5,6 +5,7 @@ import cane/model/identity.{type InstanceName, type ServiceKey}
 /// 内核输入事件。
 pub type Event {
   Insert(name: InstanceName, component: Component)
+  InsertChild(name: InstanceName, parent: InstanceName, component: Component)
   InsertAnonymous(component: Component)
   Retire(name: InstanceName)
   Remove(name: InstanceName)
@@ -22,6 +23,9 @@ pub type Error {
   RemovingWithChildren(InstanceName)
   UndeclaredKey(InstanceName, changes.UndeclaredKey)
   UndeclaredUndoKey(InstanceName, ServiceKey)
+  UndeclaredDependencyKey(InstanceName, ServiceKey)
+  UnboundDependency(InstanceName, ServiceKey)
+  InvalidUndo(InstanceName)
   StepLimitExceeded
   TargetUnavailable(InstanceName)
   TargetDrifted(InstanceName)

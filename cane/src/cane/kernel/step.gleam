@@ -4,10 +4,10 @@ import cane/kernel/instance.{
 }
 import cane/kernel/operations
 import cane/kernel/query
-import cane/model/effect.{Raise, Yield}
+import cane/model/effect.{Instantiate, Raise, Yield}
 import cane/model/identity.{type InstanceName, name_to_string}
 import cane/model/protocol.{
-  type Error, type Event, Insert, InsertAnonymous, Remove, Retire,
+  type Error, type Event, Insert, InsertAnonymous, InsertChild, Remove, Retire,
 }
 import cane/model/values
 import gleam/dict.{type Dict}
@@ -32,6 +32,8 @@ fn sorted_names(table: Dict(InstanceName, a)) -> List(InstanceName) {
 fn apply_event(env: Env, event: Event) -> Result(Env, Error) {
   case event {
     Insert(name, component) -> operations.insert(env, name, component)
+    InsertChild(name, parent, component) ->
+      operations.insert_child(env, parent, name, component)
     InsertAnonymous(component) ->
       operations.insert_anonymous(env, component)
       |> result.map(fn(inserted) { inserted.0 })
@@ -127,13 +129,23 @@ fn probe_equal_target(
   use ctx <- result.try(query.context_for(env, name, required))
   case effect.next(remaining, ctx) {
     None -> operations.complete_loading(env, name, instance)
-    Some(Yield(update, undo, next)) -> {
+    Some(Yield(change, undo, next)) -> {
       use next_env <- result.try(operations.apply_step(
         env,
         name,
         instance,
-        update,
+        change,
         undo,
+        next,
+      ))
+      Ok(#(next_env, []))
+    }
+    Some(Instantiate(component, next)) -> {
+      use next_env <- result.try(operations.apply_instantiate(
+        env,
+        name,
+        instance,
+        component,
         next,
       ))
       Ok(#(next_env, []))
@@ -175,12 +187,21 @@ fn probe_interrupted_target(
           ))
           Ok(#(next_env, []))
         }
-        Some(Yield(update, undo, _)) -> {
+        Some(Yield(change, undo, _)) -> {
           use next_env <- result.try(operations.interrupt_loading(
             env,
             name,
             instance,
-            Some(#(update, undo)),
+            Some(#(change, undo)),
+          ))
+          Ok(#(next_env, []))
+        }
+        Some(Instantiate(component, _)) -> {
+          use next_env <- result.try(operations.interrupt_instantiate(
+            env,
+            name,
+            instance,
+            component,
           ))
           Ok(#(next_env, []))
         }

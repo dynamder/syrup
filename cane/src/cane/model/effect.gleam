@@ -1,4 +1,4 @@
-import cane/model/changes.{type Undo, type Update}
+import cane/model/changes.{type Change, type Undo}
 import cane/model/identity.{type InstanceName, type ServiceKey}
 import cane/model/values.{type Providers, type ServiceValue, type Table}
 import gleam/dict
@@ -61,8 +61,12 @@ pub fn dep_value(ctx: Context, key: ServiceKey) -> Option(ServiceValue) {
 
 /// 一次迭代的结果。
 pub type Step {
-  /// 本步完整新绑定、撤回见证与下一步迭代器（终止传 `done()`）。
-  Yield(update: Update, undo: Undo, next: Iterator)
+  /// 本步构造的新状态数据（自身绑定表与依赖键值）、撤回见证与下一步迭代器
+  /// （终止传 `done()`）。
+  Yield(change: Change, undo: Undo, next: Iterator)
+  /// 实例化一个子组件（Def 52）：内核按 O-Insert 在新鲜名字上插入，parent 为
+  /// 当前实例，并把抽到的名字交给 continuation；撤回见证固定为对子实例的 O-Retire。
+  Instantiate(component: Component, next: fn(InstanceName) -> Iterator)
   /// 本步失败并携带原因。
   Raise(reason: String)
 }

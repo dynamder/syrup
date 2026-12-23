@@ -35,6 +35,9 @@ pub type Undo =
 pub type Update =
   changes.Update
 
+pub type Change =
+  changes.Change
+
 pub type UndeclaredKey =
   changes.UndeclaredKey
 
