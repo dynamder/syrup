@@ -1,14 +1,15 @@
-import cane/action
-import cane/env.{type Env}
-import cane/error.{type Error}
-import cane/event.{type Event, Insert, InsertAnonymous, Remove, Retire}
-import cane/instance.{type Instance, active_parts, loading_parts}
-import cane/instance_name.{type InstanceName}
-import cane/instance_phase.{type Loading}
-import cane/iterator.{Raise, Yield}
-import cane/operations
-import cane/providers
-import cane/query
+import cane/kernel/env.{type Env}
+import cane/kernel/instance.{
+  type Instance, type Loading, active_parts, loading_parts,
+}
+import cane/kernel/operations
+import cane/kernel/query
+import cane/model/effect.{Raise, Yield}
+import cane/model/identity.{type InstanceName, name_to_string}
+import cane/model/protocol.{
+  type Error, type Event, Insert, InsertAnonymous, Remove, Retire,
+}
+import cane/model/values
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -24,10 +25,7 @@ fn sorted_names(table: Dict(InstanceName, a)) -> List(InstanceName) {
   table
   |> dict.keys
   |> list.sort(fn(left, right) {
-    string.compare(
-      instance_name.to_string(left),
-      instance_name.to_string(right),
-    )
+    string.compare(name_to_string(left), name_to_string(right))
   })
 }
 
@@ -43,11 +41,11 @@ fn apply_event(env: Env, event: Event) -> Result(Env, Error) {
 }
 
 fn target_is_current(
-  target: Option(providers.Providers),
-  required: providers.Providers,
+  target: Option(values.Providers),
+  required: values.Providers,
 ) -> Bool {
   case target {
-    Some(current) -> providers.same(current, required)
+    Some(current) -> values.same(current, required)
     None -> False
   }
 }
@@ -55,8 +53,9 @@ fn target_is_current(
 fn apply_names(
   names: List(InstanceName),
   env: Env,
-  apply_one: fn(Env, InstanceName) -> Result(#(Env, List(action.Action)), Error),
-) -> Result(#(Env, List(action.Action)), Error) {
+  apply_one: fn(Env, InstanceName) ->
+    Result(#(Env, List(protocol.Action)), Error),
+) -> Result(#(Env, List(protocol.Action)), Error) {
   use #(env, actions) <- result.try(
     list.try_fold(names, #(env, []), fn(state, name) {
       let #(current, actions) = state
@@ -70,7 +69,7 @@ fn apply_names(
 fn leave_one(
   env: Env,
   name: InstanceName,
-) -> Result(#(Env, List(action.Action)), Error) {
+) -> Result(#(Env, List(protocol.Action)), Error) {
   case dict.get(env.active, name) {
     Error(Nil) -> Ok(#(env, []))
     Ok(instance) -> {
@@ -87,7 +86,7 @@ fn leave_one(
 fn unload_one(
   env: Env,
   name: InstanceName,
-) -> Result(#(Env, List(action.Action)), Error) {
+) -> Result(#(Env, List(protocol.Action)), Error) {
   case dict.get(env.unloading, name) {
     Error(Nil) -> Ok(#(env, []))
     Ok(instance) ->
@@ -101,7 +100,7 @@ fn unload_one(
 fn begin_one(
   env: Env,
   name: InstanceName,
-) -> Result(#(Env, List(action.Action)), Error) {
+) -> Result(#(Env, List(protocol.Action)), Error) {
   case dict.get(env.inactive, name) {
     Error(Nil) -> Ok(#(env, []))
     Ok(instance) -> {
@@ -122,11 +121,11 @@ fn probe_equal_target(
   env: Env,
   name: InstanceName,
   instance: Instance(Loading),
-  remaining: iterator.Iterator,
-  required: providers.Providers,
-) -> Result(#(Env, List(action.Action)), Error) {
+  remaining: effect.Iterator,
+  required: values.Providers,
+) -> Result(#(Env, List(protocol.Action)), Error) {
   use ctx <- result.try(query.context_for(env, name, required))
-  case iterator.next(remaining, ctx) {
+  case effect.next(remaining, ctx) {
     None -> operations.complete_loading(env, name, instance)
     Some(Yield(update, undo, next)) -> {
       use next_env <- result.try(operations.apply_step(
@@ -155,10 +154,10 @@ fn probe_diverted_target(
   env: Env,
   name: InstanceName,
   instance: Instance(Loading),
-  remaining: iterator.Iterator,
-  required: providers.Providers,
+  remaining: effect.Iterator,
+  required: values.Providers,
   branch: DivertBranch,
-) -> Result(#(Env, List(action.Action)), Error) {
+) -> Result(#(Env, List(protocol.Action)), Error) {
   case branch {
     Abort -> {
       use next_env <- result.try(operations.abort_loading(env, name, instance))
@@ -166,7 +165,7 @@ fn probe_diverted_target(
     }
     Land -> {
       use ctx <- result.try(query.context_for(env, name, required))
-      case iterator.next(remaining, ctx) {
+      case effect.next(remaining, ctx) {
         None -> {
           use next_env <- result.try(operations.interrupt_loading(
             env,
@@ -203,7 +202,7 @@ fn probe_one(
   env: Env,
   name: InstanceName,
   branch: DivertBranch,
-) -> Result(#(Env, List(action.Action)), Error) {
+) -> Result(#(Env, List(protocol.Action)), Error) {
   case dict.get(env.loading, name) {
     Error(Nil) -> Ok(#(env, []))
     Ok(instance) -> {
@@ -225,22 +224,22 @@ fn probe_one(
   }
 }
 
-fn leave_phase(env: Env) -> Result(#(Env, List(action.Action)), Error) {
+fn leave_phase(env: Env) -> Result(#(Env, List(protocol.Action)), Error) {
   apply_names(sorted_names(env.active), env, leave_one)
 }
 
-fn unload_phase(env: Env) -> Result(#(Env, List(action.Action)), Error) {
+fn unload_phase(env: Env) -> Result(#(Env, List(protocol.Action)), Error) {
   apply_names(sorted_names(env.unloading), env, unload_one)
 }
 
-fn begin_phase(env: Env) -> Result(#(Env, List(action.Action)), Error) {
+fn begin_phase(env: Env) -> Result(#(Env, List(protocol.Action)), Error) {
   apply_names(sorted_names(env.inactive), env, begin_one)
 }
 
 fn probe_phase(
   env: Env,
   branch: DivertBranch,
-) -> Result(#(Env, List(action.Action)), Error) {
+) -> Result(#(Env, List(protocol.Action)), Error) {
   apply_names(sorted_names(env.loading), env, fn(current, name) {
     probe_one(current, name, branch)
   })
@@ -249,7 +248,7 @@ fn probe_phase(
 fn run_round(
   env: Env,
   branch: DivertBranch,
-) -> Result(#(Env, List(action.Action)), Error) {
+) -> Result(#(Env, List(protocol.Action)), Error) {
   use #(after_leave, leave_actions) <- result.try(leave_phase(env))
   use #(after_unload, unload_actions) <- result.try(unload_phase(after_leave))
   use #(after_begin, begin_actions) <- result.try(begin_phase(after_unload))
@@ -271,13 +270,13 @@ fn settle_loop(
   branch: DivertBranch,
   fuel: Int,
   rounds: Int,
-  actions: List(action.Action),
-) -> Result(#(Env, List(action.Action)), Error) {
+  actions: List(protocol.Action),
+) -> Result(#(Env, List(protocol.Action)), Error) {
   case query.is_settled(env) {
     True -> Ok(#(env, actions))
     False -> {
       use #(next_env, round_actions) <- result.try(case rounds < fuel {
-        False -> Error(error.StepLimitExceeded)
+        False -> Error(protocol.StepLimitExceeded)
         True -> run_round(env, branch)
       })
       settle_loop(
@@ -295,7 +294,7 @@ fn stabilize_checked(
   env: Env,
   branch: DivertBranch,
   fuel: Int,
-) -> Result(#(Env, List(action.Action)), Error) {
+) -> Result(#(Env, List(protocol.Action)), Error) {
   settle_loop(env, branch, fuel, 0, [])
 }
 
@@ -304,28 +303,21 @@ pub fn step_with(
   event: Event,
   branch: DivertBranch,
   fuel: Int,
-) -> #(Env, List(action.Action)) {
+) -> #(Env, List(protocol.Action)) {
   case apply_event(env, event) {
-    Error(err) -> #(env, [action.Reject(err)])
+    Error(err) -> #(env, [protocol.Reject(err)])
     Ok(after_event) ->
       case stabilize_checked(after_event, branch, fuel) {
         Ok(#(stable_env, actions)) -> #(stable_env, actions)
-        Error(err) -> #(env, [action.Reject(err)])
+        Error(err) -> #(env, [protocol.Reject(err)])
       }
   }
 }
 
-pub fn step(env: Env, event: Event, fuel: Int) -> #(Env, List(action.Action)) {
-  step_with(env, event, Land, fuel)
-}
-
-pub fn stabilize(
+pub fn step(
   env: Env,
-  branch: DivertBranch,
+  event: Event,
   fuel: Int,
-) -> #(Env, List(action.Action)) {
-  case stabilize_checked(env, branch, fuel) {
-    Ok(#(new_env, actions)) -> #(new_env, actions)
-    Error(err) -> #(env, [action.Reject(err)])
-  }
+) -> #(Env, List(protocol.Action)) {
+  step_with(env, event, Land, fuel)
 }

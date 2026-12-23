@@ -1,15 +1,24 @@
-import cane/bindings.{type Bindings}
-import cane/instance_name.{type InstanceName}
-import cane/instance_phase.{
-  type Active, type Inactive, type Loading, type Unloading,
-  Active as ActivePhase, Inactive as InactivePhase, Loading as LoadingPhase,
-  Unloading as UnloadingPhase,
-}
-import cane/iterator.{type Iterator}
-import cane/providers.{type Providers}
-import cane/service_key.{type ServiceKey}
-import cane/undo.{type Undo}
+import cane/model/changes
+import cane/model/effect.{type Iterator}
+import cane/model/identity.{type InstanceName, type ServiceKey}
+import cane/model/values.{type Providers}
 import gleam/option.{type Option, None}
+
+pub type Inactive {
+  Inactive
+}
+
+pub type Loading {
+  Loading(remaining: Iterator, undo: List(changes.Undo), providers: Providers)
+}
+
+pub type Active {
+  Active(undo: List(changes.Undo), providers: Providers)
+}
+
+pub type Unloading {
+  Unloading(undo: List(changes.Undo), providers: Providers)
+}
 
 pub type Parent {
   Root
@@ -22,7 +31,7 @@ pub type InstanceData {
     provides: List(ServiceKey),
     effect: Iterator,
     parent: Parent,
-    bindings: Bindings,
+    bindings: changes.Update,
     retired: Bool,
     failure: Option(String),
   )
@@ -44,11 +53,11 @@ pub fn new(
       provides: provides,
       effect: effect,
       parent: parent,
-      bindings: bindings.empty(provides),
+      bindings: changes.empty(provides),
       retired: False,
       failure: None,
     ),
-    phase: InactivePhase,
+    phase: Inactive,
   )
 }
 
@@ -61,22 +70,24 @@ pub fn retire(instance: Instance(phase)) -> Instance(phase) {
 
 pub fn loading_parts(
   instance: Instance(Loading),
-) -> #(Iterator, List(Undo), Providers) {
+) -> #(Iterator, List(changes.Undo), Providers) {
   case instance.phase {
-    LoadingPhase(remaining, undo, providers) -> #(remaining, undo, providers)
+    Loading(remaining, undo, providers) -> #(remaining, undo, providers)
   }
 }
 
-pub fn active_parts(instance: Instance(Active)) -> #(List(Undo), Providers) {
+pub fn active_parts(
+  instance: Instance(Active),
+) -> #(List(changes.Undo), Providers) {
   case instance.phase {
-    ActivePhase(undo, providers) -> #(undo, providers)
+    Active(undo, providers) -> #(undo, providers)
   }
 }
 
 pub fn unloading_parts(
   instance: Instance(Unloading),
-) -> #(List(Undo), Providers) {
+) -> #(List(changes.Undo), Providers) {
   case instance.phase {
-    UnloadingPhase(undo, providers) -> #(undo, providers)
+    Unloading(undo, providers) -> #(undo, providers)
   }
 }

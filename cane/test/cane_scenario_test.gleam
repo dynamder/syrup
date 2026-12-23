@@ -1,20 +1,16 @@
-import cane/action
-import cane/bindings
-import cane/component.{type Component}
-import cane/env
-import cane/error.{NotInactive, UnknownInstance}
-import cane/event.{Insert, Retire}
-import cane/instance.{
-  type Instance, active_parts, loading_parts, unloading_parts,
+import cane/kernel/env
+import cane/kernel/instance.{
+  type Instance, type Loading, active_parts, loading_parts, unloading_parts,
 }
-import cane/instance_name
-import cane/instance_phase.{type Loading}
-import cane/invariant
-import cane/iterator
-import cane/operations
-import cane/providers
-import cane/query
-import cane/step
+import cane/kernel/invariant
+import cane/kernel/operations
+import cane/kernel/query
+import cane/kernel/step
+import cane/model/changes
+import cane/model/effect.{type Component}
+import cane/model/identity
+import cane/model/protocol
+import cane/model/values
 import gleam/dict
 import gleam/list
 import gleam/option.{None, Some}
@@ -24,14 +20,11 @@ fn insert(
   env_state: env.Env,
   raw_name: String,
   component: Component,
-) -> #(env.Env, List(action.Action)) {
-  step.step(env_state, Insert(fixtures.name(raw_name), component), 80)
+) -> #(env.Env, List(protocol.Action)) {
+  step.step(env_state, protocol.Insert(fixtures.name(raw_name), component), 80)
 }
 
-fn active_providers(
-  env_state: env.Env,
-  raw_name: String,
-) -> providers.Providers {
+fn active_providers(env_state: env.Env, raw_name: String) -> values.Providers {
   let assert Ok(instance) = dict.get(env_state.active, fixtures.name(raw_name))
   let #(_, required) = active_parts(instance)
   required
@@ -65,19 +58,20 @@ fn active_graph() -> env.Env {
   env_state
 }
 
-fn expose_positions(actions: List(action.Action)) -> List(String) {
+fn expose_positions(actions: List(protocol.Action)) -> List(String) {
   list.filter_map(actions, fn(act) {
     case act {
-      action.ExposeService(_, provider) -> Ok(instance_name.to_string(provider))
+      protocol.ExposeService(_, provider) ->
+        Ok(identity.name_to_string(provider))
       _ -> Error(Nil)
     }
   })
 }
 
-fn stop_positions(actions: List(action.Action)) -> List(String) {
+fn stop_positions(actions: List(protocol.Action)) -> List(String) {
   list.filter_map(actions, fn(act) {
     case act {
-      action.StopComponent(name) -> Ok(instance_name.to_string(name))
+      protocol.StopComponent(name) -> Ok(identity.name_to_string(name))
       _ -> Error(Nil)
     }
   })
@@ -126,11 +120,11 @@ pub fn dependency_graph_loads_in_order_test() {
       #("ns/c", "c-value"),
       #("ns/a", "a-value"),
     ])
-  assert providers.get(active_providers(env_state, "B"), fixtures.key("ns/d"))
+  assert values.get(active_providers(env_state, "B"), fixtures.key("ns/d"))
     == Ok(fixtures.name("D"))
-  assert providers.get(active_providers(env_state, "A"), fixtures.key("ns/b"))
+  assert values.get(active_providers(env_state, "A"), fixtures.key("ns/b"))
     == Ok(fixtures.name("B"))
-  assert providers.get(active_providers(env_state, "A"), fixtures.key("ns/c"))
+  assert values.get(active_providers(env_state, "A"), fixtures.key("ns/c"))
     == Ok(fixtures.name("C"))
   assert query.is_settled(env_state)
   assert invariant.violations(env_state) == []
@@ -139,7 +133,7 @@ pub fn dependency_graph_loads_in_order_test() {
 pub fn retire_provider_unloads_consumers_first_test() {
   let env_state = active_graph()
   let #(env_state, actions) =
-    step.step(env_state, Retire(fixtures.name("D")), 120)
+    step.step(env_state, protocol.Retire(fixtures.name("D")), 120)
   assert stop_positions(actions) == ["A", "B", "C", "D"]
   assert dict.has_key(env_state.inactive, fixtures.name("A"))
   assert dict.has_key(env_state.inactive, fixtures.name("B"))
@@ -157,12 +151,13 @@ pub fn retire_provider_unloads_consumers_first_test() {
 pub fn remove_requires_inactive_and_retired_test() {
   let env_state = active_graph()
   assert operations.remove(env_state, fixtures.name("A"))
-    == Error(NotInactive(fixtures.name("A")))
-  let #(env_state, _) = step.step(env_state, Retire(fixtures.name("A")), 80)
+    == Error(protocol.NotInactive(fixtures.name("A")))
+  let #(env_state, _) =
+    step.step(env_state, protocol.Retire(fixtures.name("A")), 80)
   let assert Ok(env_state) = operations.remove(env_state, fixtures.name("A"))
   assert !env.has_name(env_state, fixtures.name("A"))
   assert operations.remove(env_state, fixtures.name("missing"))
-    == Error(UnknownInstance(fixtures.name("missing")))
+    == Error(protocol.UnknownInstance(fixtures.name("missing")))
 }
 
 pub fn failure_records_reason_and_does_not_retry_test() {
@@ -171,9 +166,10 @@ pub fn failure_records_reason_and_does_not_retry_test() {
   assert expose_positions(actions) == []
   let assert Ok(instance) = dict.get(env_state.inactive, fixtures.name("F"))
   assert instance.data.failure == Some("boom")
-  assert bindings.table(instance.data.bindings) == dict.new()
+  assert changes.table(instance.data.bindings) == dict.new()
   assert query.is_settled(env_state)
-  let #(env_state, _) = step.step(env_state, Retire(fixtures.name("F")), 20)
+  let #(env_state, _) =
+    step.step(env_state, protocol.Retire(fixtures.name("F")), 20)
   let assert Ok(env_state) = operations.remove(env_state, fixtures.name("F"))
   assert !env.has_name(env_state, fixtures.name("F"))
 }
@@ -210,7 +206,7 @@ pub fn interrupt_loading_abort_keeps_state_test() {
   let assert Ok(unloading) = dict.get(env_state.unloading, fixtures.name("B"))
   let #(undo_stack, _) = unloading_parts(unloading)
   assert undo_stack == []
-  assert dict.is_empty(bindings.table(unloading.data.bindings))
+  assert dict.is_empty(changes.table(unloading.data.bindings))
 }
 
 pub fn interrupt_loading_land_keeps_step_for_rollback_test() {
@@ -218,8 +214,7 @@ pub fn interrupt_loading_land_keeps_step_for_rollback_test() {
   let #(remaining, _, required) = loading_parts(b_loading)
   let assert Ok(ctx) =
     query.context_for(env_state, fixtures.name("B"), required)
-  let assert Some(iterator.Yield(update, undo, _)) =
-    iterator.next(remaining, ctx)
+  let assert Some(effect.Yield(update, undo, _)) = effect.next(remaining, ctx)
   let assert Ok(env_state) =
     operations.interrupt_loading(
       env_state,
@@ -230,15 +225,15 @@ pub fn interrupt_loading_land_keeps_step_for_rollback_test() {
   let assert Ok(unloading) = dict.get(env_state.unloading, fixtures.name("B"))
   let #(undo_stack, _) = unloading_parts(unloading)
   assert undo_stack == [undo]
-  assert bindings.table(unloading.data.bindings)
+  assert changes.table(unloading.data.bindings)
     == fixtures.table([#("ns/b", "b1")])
   let assert Ok(#(env_state, actions)) =
     operations.finish_unloading(env_state, fixtures.name("B"), unloading)
   let assert Ok(inactive) = dict.get(env_state.inactive, fixtures.name("B"))
-  assert dict.is_empty(bindings.table(inactive.data.bindings))
+  assert dict.is_empty(changes.table(inactive.data.bindings))
   assert list.any(actions, fn(act) {
     case act {
-      action.RunUndo(_, _) -> True
+      protocol.RunUndo(_, _) -> True
       _ -> False
     }
   })
@@ -246,9 +241,9 @@ pub fn interrupt_loading_land_keeps_step_for_rollback_test() {
 
 pub fn invariant_detects_provider_overlap_test() {
   let first =
-    instance.new([], [fixtures.key("ns/x")], iterator.done(), instance.Root)
+    instance.new([], [fixtures.key("ns/x")], effect.done(), instance.Root)
   let second =
-    instance.new([], [fixtures.key("ns/x")], iterator.done(), instance.Root)
+    instance.new([], [fixtures.key("ns/x")], effect.done(), instance.Root)
   let env_state =
     env.empty()
     |> env.put_inactive(fixtures.name("first"), first)

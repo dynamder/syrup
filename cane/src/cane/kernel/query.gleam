@@ -1,19 +1,16 @@
-import cane/bindings
-import cane/context.{type Context}
-import cane/env.{
+import cane/kernel/env.{
   type Entry, type Env, ActiveEntry, InactiveEntry, LoadingEntry, UnloadingEntry,
   entry_data,
 }
-import cane/error.{type Error, UnknownInstance}
-import cane/instance.{
-  type Instance, type InstanceData, active_parts, loading_parts, unloading_parts,
+import cane/kernel/instance.{
+  type Active, type Inactive, type Instance, type InstanceData, active_parts,
+  loading_parts, unloading_parts,
 }
-import cane/instance_name.{type InstanceName}
-import cane/instance_phase.{type Active, type Inactive}
-import cane/providers.{type Providers}
-import cane/service_key.{type ServiceKey}
-import cane/service_value.{type ServiceValue}
-import cane/table.{type Table}
+import cane/model/changes
+import cane/model/effect.{type Context}
+import cane/model/identity.{type InstanceName, type ServiceKey, name_to_string}
+import cane/model/protocol.{type Error, UnknownInstance}
+import cane/model/values.{type Providers, type ServiceValue, type Table}
 import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -26,17 +23,14 @@ fn sorted_entries(
   table
   |> dict.to_list
   |> list.sort(fn(left, right) {
-    string.compare(
-      instance_name.to_string(left.0),
-      instance_name.to_string(right.0),
-    )
+    string.compare(name_to_string(left.0), name_to_string(right.0))
   })
 }
 
 pub fn visible_services(env: Env) -> Table {
   sorted_entries(env.active)
   |> list.fold(dict.new(), fn(services, entry) {
-    dict.merge(services, bindings.table(entry.1.data.bindings))
+    dict.merge(services, changes.table(entry.1.data.bindings))
   })
 }
 
@@ -44,7 +38,7 @@ pub fn provider_of(env: Env, key: ServiceKey) -> Option(InstanceName) {
   case
     sorted_entries(env.active)
     |> list.find(fn(entry) {
-      dict.has_key(bindings.table(entry.1.data.bindings), key)
+      dict.has_key(changes.table(entry.1.data.bindings), key)
     })
   {
     Ok(entry) -> Some(entry.0)
@@ -57,7 +51,7 @@ pub fn deps_satisfied(env: Env, deps: List(ServiceKey)) -> Bool {
   list.all(deps, fn(key) { dict.has_key(services, key) })
 }
 
-pub fn providers_for_deps(env: Env, deps: List(ServiceKey)) -> Providers {
+fn providers_for_deps(env: Env, deps: List(ServiceKey)) -> Providers {
   list.fold(deps, dict.new(), fn(providers, key) {
     case provider_of(env, key) {
       Some(provider) -> dict.insert(providers, key, provider)
@@ -66,10 +60,7 @@ pub fn providers_for_deps(env: Env, deps: List(ServiceKey)) -> Providers {
   })
 }
 
-pub fn required_providers_for(
-  env: Env,
-  data: InstanceData,
-) -> Option(Providers) {
+fn required_providers_for(env: Env, data: InstanceData) -> Option(Providers) {
   case data.retired || !deps_satisfied(env, data.deps) {
     True -> None
     False -> Some(providers_for_deps(env, data.deps))
@@ -133,7 +124,7 @@ fn provider_is(
   key: ServiceKey,
   target: InstanceName,
 ) -> Bool {
-  case providers.get(providers, key) {
+  case values.get(providers, key) {
     Ok(provider) -> provider == target
     Error(Nil) -> False
   }
@@ -161,7 +152,7 @@ fn active_settled(env: Env, instance: Instance(Active)) -> Bool {
     None -> {
       let #(_, providers) = active_parts(instance)
       case required_providers_for(env, instance.data) {
-        Some(required) -> providers.same(required, providers)
+        Some(required) -> values.same(required, providers)
         None -> False
       }
     }
@@ -191,10 +182,10 @@ fn dep_value(
   key: ServiceKey,
   providers: Providers,
 ) -> Result(ServiceValue, Nil) {
-  use provider_name <- result.try(providers.get(providers, key))
+  use provider_name <- result.try(values.get(providers, key))
   use entry <- result.try(find_entry(env, provider_name))
   use value <- result.try(dict.get(
-    bindings.table(entry_data(entry).bindings),
+    changes.table(entry_data(entry).bindings),
     key,
   ))
   Ok(value)
@@ -222,9 +213,9 @@ pub fn context_for(
     None -> Error(UnknownInstance(name))
     Some(entry) -> {
       let data = entry_data(entry)
-      Ok(context.new(
+      Ok(effect.new(
         name,
-        data.bindings,
+        changes.table(data.bindings),
         providers,
         dep_values(env, data.deps, providers),
       ))

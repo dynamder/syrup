@@ -1,81 +1,83 @@
-import cane/component.{type Component, Component as ComponentCtor}
-import cane/instance_name.{type InstanceName}
-import cane/iterator.{type Iterator, Raise, Yield}
-import cane/service_key.{type ServiceKey}
-import cane/service_value.{type ServiceValue}
-import cane/table.{type Table}
-import cane/undo.{type Undo, Withdraw}
-import cane/update
+import cane/model/changes.{type Undo, Withdraw, new as update_new}
+import cane/model/effect.{
+  type Component, type Iterator, Component as ComponentCtor, Raise, Yield,
+}
+import cane/model/identity
+import cane/model/values
 import gleam/dict
 import gleam/list
 import gleam/option.{Some}
 
-pub fn name(raw: String) -> InstanceName {
-  let assert Ok(value) = instance_name.new(raw)
+pub fn name(raw: String) -> identity.InstanceName {
+  let assert Ok(value) = identity.name(raw)
   value
 }
 
-pub fn key(raw: String) -> ServiceKey {
-  let assert Ok(value) = service_key.new(raw)
+pub fn key(raw: String) -> identity.ServiceKey {
+  let assert Ok(value) = identity.key(raw)
   value
 }
 
-pub fn value(raw: String) -> ServiceValue {
-  service_value.new(raw)
+pub fn value(raw: String) -> values.ServiceValue {
+  values.new(raw)
 }
 
-pub fn table(entries: List(#(String, String))) -> Table {
+pub fn table(entries: List(#(String, String))) -> values.Table {
   list.fold(entries, dict.new(), fn(acc, entry) {
     dict.insert(acc, key(entry.0), value(entry.1))
   })
 }
 
-pub fn keys(raws: List(String)) -> List(ServiceKey) {
+pub fn keys(raws: List(String)) -> List(identity.ServiceKey) {
   list.map(raws, key)
 }
 
-pub fn effect(
-  provides: List(ServiceKey),
-  steps: List(#(Table, Undo)),
+pub fn make_effect(
+  provides: List(identity.ServiceKey),
+  steps: List(#(values.Table, Undo)),
 ) -> Iterator {
   case steps {
-    [] -> iterator.done()
+    [] -> effect.done()
     [head, ..rest] -> {
-      let assert Ok(update) = update.new(provides, head.0)
-      iterator.from_fn(fn(_ctx) {
-        Some(Yield(update, head.1, effect(provides, rest)))
+      let assert Ok(update) = update_new(provides, head.0)
+      effect.from_fn(fn(_ctx) {
+        Some(Yield(update, head.1, make_effect(provides, rest)))
       })
     }
   }
 }
 
 pub fn component(
-  deps: List(ServiceKey),
-  provides: List(ServiceKey),
-  steps: List(#(Table, Undo)),
+  deps: List(identity.ServiceKey),
+  provides: List(identity.ServiceKey),
+  steps: List(#(values.Table, Undo)),
 ) -> Component {
-  ComponentCtor(deps: deps, provides: provides, effect: effect(provides, steps))
+  ComponentCtor(
+    deps: deps,
+    provides: provides,
+    effect: make_effect(provides, steps),
+  )
 }
 
 pub fn simple_component(
-  deps: List(ServiceKey),
-  provide: ServiceKey,
+  deps: List(identity.ServiceKey),
+  provide: identity.ServiceKey,
   installed: String,
 ) -> Component {
   component(deps, [provide], [
-    #(table([#(service_key.to_string(provide), installed)]), Withdraw(provide)),
+    #(table([#(identity.key_to_string(provide), installed)]), Withdraw(provide)),
   ])
 }
 
 pub fn multi_step_component(
-  deps: List(ServiceKey),
-  provide: ServiceKey,
-  values: List(String),
+  deps: List(identity.ServiceKey),
+  provide: identity.ServiceKey,
+  installed_values: List(String),
 ) -> Component {
   let steps =
-    list.map(values, fn(installed) {
+    list.map(installed_values, fn(installed) {
       #(
-        table([#(service_key.to_string(provide), installed)]),
+        table([#(identity.key_to_string(provide), installed)]),
         Withdraw(provide),
       )
     })
@@ -83,13 +85,13 @@ pub fn multi_step_component(
 }
 
 pub fn failing_component(
-  deps: List(ServiceKey),
-  provides: List(ServiceKey),
+  deps: List(identity.ServiceKey),
+  provides: List(identity.ServiceKey),
   reason: String,
 ) -> Component {
   ComponentCtor(
     deps: deps,
     provides: provides,
-    effect: iterator.from_fn(fn(_ctx) { Some(Raise(reason)) }),
+    effect: effect.from_fn(fn(_ctx) { Some(Raise(reason)) }),
   )
 }

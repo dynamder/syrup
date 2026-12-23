@@ -1,8 +1,7 @@
-import cane/env.{type Entry, type Env, entry_data}
-import cane/instance.{Child, Root}
-import cane/instance_name.{type InstanceName}
-import cane/query
-import cane/service_key.{type ServiceKey}
+import cane/kernel/env.{type Entry, type Env, entry_data}
+import cane/kernel/instance.{Child, Root}
+import cane/kernel/query
+import cane/model/identity.{type InstanceName, type ServiceKey, key_to_string}
 import gleam/dict
 import gleam/list
 import gleam/option.{None, Some}
@@ -18,7 +17,7 @@ pub type Violation {
 
 fn sorted_service_keys(keys: List(ServiceKey)) -> List(ServiceKey) {
   list.sort(keys, fn(left, right) {
-    string.compare(service_key.to_string(left), service_key.to_string(right))
+    string.compare(key_to_string(left), key_to_string(right))
   })
 }
 

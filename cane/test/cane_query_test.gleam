@@ -1,11 +1,9 @@
-import cane/bindings
-import cane/context
-import cane/env
-import cane/error.{UnknownInstance}
-import cane/event.{Insert}
-import cane/providers
-import cane/query
-import cane/step
+import cane/kernel/env
+import cane/kernel/query
+import cane/kernel/step
+import cane/model/effect
+import cane/model/protocol.{Insert, UnknownInstance}
+import cane/model/values
 import gleam/dict
 import gleam/option.{None, Some}
 import support/fixtures
@@ -36,7 +34,7 @@ fn active_pair() -> env.Env {
   env_state
 }
 
-fn required_for(env_state: env.Env, name: String) -> providers.Providers {
+fn required_for(env_state: env.Env, name: String) -> values.Providers {
   let assert Ok(Some(required)) =
     query.required_providers(env_state, fixtures.name(name))
   required
@@ -54,11 +52,8 @@ pub fn visible_services_and_providers_test() {
   assert query.deps_satisfied(env_state, fixtures.keys(["ns/d"]))
   assert query.provider_of(env_state, fixtures.key("ns/missing")) == None
   assert query.required_providers(env_state, fixtures.name("provider"))
-    == Ok(Some(providers.empty()))
-  assert providers.get(
-      required_for(env_state, "consumer"),
-      fixtures.key("ns/d"),
-    )
+    == Ok(Some(values.empty()))
+  assert values.get(required_for(env_state, "consumer"), fixtures.key("ns/d"))
     == Ok(fixtures.name("provider"))
   assert query.required_providers(env_state, fixtures.name("missing"))
     == Error(UnknownInstance(fixtures.name("missing")))
@@ -92,11 +87,10 @@ pub fn context_reads_dependency_values_test() {
   let required = required_for(env_state, "consumer")
   let assert Ok(ctx) =
     query.context_for(env_state, fixtures.name("consumer"), required)
-  assert context.name(ctx) == fixtures.name("consumer")
-  assert bindings.table(context.bindings(ctx))
-    == fixtures.table([#("ns/c", "c-value")])
-  assert context.dep_value(ctx, fixtures.key("ns/d"))
+  assert effect.name(ctx) == fixtures.name("consumer")
+  assert effect.bindings(ctx) == fixtures.table([#("ns/c", "c-value")])
+  assert effect.dep_value(ctx, fixtures.key("ns/d"))
     == Some(fixtures.value("d-value"))
-  assert context.dep_value(ctx, fixtures.key("ns/c")) == None
-  assert dict.size(context.dep_values(ctx)) == 1
+  assert effect.dep_value(ctx, fixtures.key("ns/c")) == None
+  assert dict.size(effect.dep_values(ctx)) == 1
 }

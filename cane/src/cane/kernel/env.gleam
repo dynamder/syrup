@@ -1,8 +1,8 @@
-import cane/instance.{type Instance, type InstanceData, Child, Root}
-import cane/instance_name.{type InstanceName}
-import cane/instance_phase.{
-  type Active, type Inactive, type Loading, type Unloading,
+import cane/kernel/instance.{
+  type Active, type Inactive, type Instance, type InstanceData, type Loading,
+  type Unloading, Child, Root,
 }
+import cane/model/identity.{type InstanceName, generated, name_to_string}
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -65,10 +65,7 @@ pub fn all_entries(env: Env) -> List(#(InstanceName, Entry)) {
     ),
   )
   |> list.sort(fn(left, right) {
-    string.compare(
-      instance_name.to_string(left.0),
-      instance_name.to_string(right.0),
-    )
+    string.compare(name_to_string(left.0), name_to_string(right.0))
   })
 }
 
@@ -182,6 +179,6 @@ pub fn remove_unloading(env: Env, name: InstanceName) -> Env {
 }
 
 pub fn next_name(env: Env) -> #(Env, InstanceName) {
-  let name = instance_name.generated(env.next_generated)
+  let name = generated(env.next_generated)
   #(Env(..env, next_generated: env.next_generated + 1), name)
 }

@@ -1,66 +1,54 @@
-import cane/action
-import cane/bindings
-import cane/component
-import cane/context
-import cane/env
-import cane/error
-import cane/event
-import cane/instance
-import cane/instance_name
-import cane/invariant
-import cane/iterator
-import cane/providers
-import cane/service_key
-import cane/service_value
-import cane/step
-import cane/table
-import cane/undo
-import cane/update
+import cane/kernel/env
+import cane/kernel/instance
+import cane/kernel/invariant
+import cane/kernel/step
+import cane/model/changes
+import cane/model/effect
+import cane/model/identity
+import cane/model/protocol
+import cane/model/values
 
 pub type InvalidName =
-  instance_name.InvalidName
+  identity.InvalidName
 
 pub type InstanceName =
-  instance_name.InstanceName
+  identity.InstanceName
 
 pub type InvalidKey =
-  service_key.InvalidKey
+  identity.InvalidKey
 
 pub type ServiceKey =
-  service_key.ServiceKey
+  identity.ServiceKey
 
 pub type ServiceValue =
-  service_value.ServiceValue
+  values.ServiceValue
 
 pub type Table =
-  table.Table
+  values.Table
 
 pub type Providers =
-  providers.Providers
+  values.Providers
 
 pub type Undo =
-  undo.Undo
+  changes.Undo
 
 pub type Update =
-  update.Update
+  changes.Update
 
 pub type UndeclaredKey =
-  update.UndeclaredKey
-
-pub type Bindings =
-  bindings.Bindings
+  changes.UndeclaredKey
 
 pub type Context =
-  context.Context
+  effect.Context
 
 pub type Step =
-  iterator.Step
+  effect.Step
 
 pub type Iterator =
-  iterator.Iterator
+  effect.Iterator
 
 pub type Component =
-  component.Component
+  effect.Component
 
 pub type Parent =
   instance.Parent
@@ -75,13 +63,13 @@ pub type Env =
   env.Env
 
 pub type Event =
-  event.Event
+  protocol.Event
 
 pub type Error =
-  error.Error
+  protocol.Error
 
 pub type Action =
-  action.Action
+  protocol.Action
 
 pub type Violation =
   invariant.Violation
