@@ -1,6 +1,6 @@
 import cane/model/changes
 import cane/model/effect.{type Iterator}
-import cane/model/identity.{type InstanceName, type ServiceKey}
+import cane/model/identity.{type InstanceId, type ServiceKey}
 import cane/model/values.{type Providers, type ServiceTable, empty_service_table}
 import gleam/option.{type Option, None}
 
@@ -22,7 +22,7 @@ pub type Unloading {
 
 pub type Parent {
   Root
-  Child(InstanceName)
+  Child(InstanceId)
 }
 
 pub type InstanceData {

@@ -13,7 +13,7 @@ fn active_pair() -> env.Env {
     step.step(
       env.empty(),
       Insert(
-        fixtures.name("provider"),
+        fixtures.id("provider"),
         fixtures.simple_component([], fixtures.key("ns/d"), "d-value"),
       ),
       30,
@@ -22,7 +22,7 @@ fn active_pair() -> env.Env {
     step.step(
       env_state,
       Insert(
-        fixtures.name("consumer"),
+        fixtures.id("consumer"),
         fixtures.simple_component(
           [fixtures.key("ns/d")],
           fixtures.key("ns/c"),
@@ -36,42 +36,56 @@ fn active_pair() -> env.Env {
 
 fn required_for(env_state: env.Env, name: String) -> values.Providers {
   let assert Ok(Some(required)) =
-    query.required_providers(env_state, fixtures.name(name))
+    query.required_providers(env_state, fixtures.id(name))
   required
 }
 
 pub fn visible_services_and_providers_test() {
   let env_state = active_pair()
-  assert values.view_to_raw(query.visible_services(env_state))
-    == fixtures.table([
-      #("ns/d", "d-value"),
-      #("ns/c", "c-value"),
-    ])
-  assert query.provider_of(env_state, fixtures.key("ns/d"))
-    == Some(fixtures.name("provider"))
-  assert query.deps_satisfied(env_state, fixtures.keys(["ns/d"]))
-  assert query.provider_of(env_state, fixtures.key("ns/missing")) == None
-  assert query.required_providers(env_state, fixtures.name("provider"))
+  assert fixtures.read_table(query.visible_services(
+      env_state,
+      fixtures.global(),
+    ))
+    == fixtures.read_table(
+      fixtures.table([
+        #("ns/d", "d-value"),
+        #("ns/c", "c-value"),
+      ]),
+    )
+  assert query.provider_of(env_state, fixtures.global(), fixtures.key("ns/d"))
+    == Some(fixtures.id("provider"))
+  assert query.deps_satisfied(
+    env_state,
+    fixtures.global(),
+    fixtures.keys(["ns/d"]),
+  )
+  assert query.provider_of(
+      env_state,
+      fixtures.global(),
+      fixtures.key("ns/missing"),
+    )
+    == None
+  assert query.required_providers(env_state, fixtures.id("provider"))
     == Ok(Some(values.empty_providers()))
   assert values.get_provider(
       required_for(env_state, "consumer"),
       fixtures.key("ns/d"),
     )
-    == Ok(fixtures.name("provider"))
-  assert query.required_providers(env_state, fixtures.name("missing"))
-    == Error(UnknownInstance(fixtures.name("missing")))
+    == Ok(fixtures.id("provider"))
+  assert query.required_providers(env_state, fixtures.id("missing"))
+    == Error(UnknownInstance(fixtures.id("missing")))
 }
 
 pub fn dependents_and_settled_test() {
   let env_state = active_pair()
-  assert query.has_dependents(env_state, fixtures.name("provider"))
-  assert !query.has_dependents(env_state, fixtures.name("consumer"))
+  assert query.has_dependents(env_state, fixtures.id("provider"))
+  assert !query.has_dependents(env_state, fixtures.id("consumer"))
   assert query.is_settled(env_state)
   let #(pending, _) =
     step.step(
       env_state,
       Insert(
-        fixtures.name("pending"),
+        fixtures.id("pending"),
         fixtures.simple_component(
           [fixtures.key("ns/missing")],
           fixtures.key("ns/p"),
@@ -81,21 +95,21 @@ pub fn dependents_and_settled_test() {
       30,
     )
   assert query.is_settled(pending)
-  assert query.required_providers(pending, fixtures.name("pending")) == Ok(None)
-  assert values.view_to_raw(query.visible_services(pending))
-    == values.view_to_raw(query.visible_services(env_state))
+  assert query.required_providers(pending, fixtures.id("pending")) == Ok(None)
+  assert fixtures.read_table(query.visible_services(pending, fixtures.global()))
+    == fixtures.read_table(query.visible_services(env_state, fixtures.global()))
 }
 
 pub fn context_reads_dependency_values_test() {
   let env_state = active_pair()
   let required = required_for(env_state, "consumer")
   let assert Ok(ctx) =
-    query.context_for(env_state, fixtures.name("consumer"), required)
-  assert effect.name(ctx) == fixtures.name("consumer")
-  assert values.view_to_raw(effect.service_table(ctx))
-    == fixtures.table([#("ns/c", "c-value")])
-  assert effect.dep_value(ctx, fixtures.key("ns/d"))
-    == Some(fixtures.value("d-value"))
-  assert effect.dep_value(ctx, fixtures.key("ns/c")) == None
-  assert dict.size(values.view_to_raw(effect.dep_values(ctx))) == 1
+    query.context_for(env_state, fixtures.id("consumer"), required)
+  assert effect.id(ctx) == fixtures.id("consumer")
+  assert fixtures.read_table(effect.service_table(ctx))
+    == fixtures.read_table(fixtures.table([#("ns/c", "c-value")]))
+  let assert Some(dep) = effect.dep_entry(ctx, fixtures.key("ns/d"))
+  assert fixtures.read(dep) == fixtures.value("d-value")
+  assert effect.dep_entry(ctx, fixtures.key("ns/c")) == None
+  assert dict.size(effect.dep_entries(ctx)) == 1
 }

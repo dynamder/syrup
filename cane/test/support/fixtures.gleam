@@ -4,7 +4,8 @@ import cane/model/effect.{
 }
 import cane/model/identity
 import cane/model/values
-import gleam/dict
+import gleam/dict.{type Dict}
+import gleam/dynamic
 import gleam/list
 import gleam/option.{Some}
 
@@ -13,27 +14,56 @@ pub fn name(raw: String) -> identity.InstanceName {
   value
 }
 
+pub fn namespace(raw: String) -> identity.Namespace {
+  let assert Ok(value) = identity.namespace(raw)
+  value
+}
+
+pub fn global() -> identity.Namespace {
+  identity.global()
+}
+
+pub fn id(raw: String) -> identity.InstanceId {
+  identity.instance_id(global(), name(raw))
+}
+
+pub fn id_in(namespace_raw: String, raw: String) -> identity.InstanceId {
+  identity.instance_id(namespace(namespace_raw), name(raw))
+}
+
 pub fn key(raw: String) -> identity.ServiceKey {
   let assert Ok(value) = identity.key(raw)
   value
 }
 
-pub fn value(raw: String) -> values.ServiceValue {
-  values.new(raw)
+pub fn value(raw: String) -> values.Value {
+  dynamic.string(raw)
+}
+
+pub fn entry(raw: String) -> values.ServiceEntry {
+  fn(_metadata) { value(raw) }
+}
+
+pub fn read(entry: values.ServiceEntry) -> values.Value {
+  entry([])
 }
 
 pub fn table(entries: List(#(String, String))) -> values.RawServiceTable {
-  list.fold(entries, dict.new(), fn(acc, entry) {
-    dict.insert(acc, key(entry.0), value(entry.1))
+  list.fold(entries, dict.new(), fn(acc, pair) {
+    dict.insert(acc, key(pair.0), entry(pair.1))
   })
 }
 
-pub fn view(entries: List(#(String, String))) -> values.ServiceTableView {
-  values.from_raw(table(entries))
+pub fn read_table(
+  table: values.RawServiceTable,
+) -> Dict(identity.ServiceKey, values.Value) {
+  dict.fold(table, dict.new(), fn(acc, key, entry_fn) {
+    dict.insert(acc, key, read(entry_fn))
+  })
 }
 
-pub fn empty_view() -> values.ServiceTableView {
-  values.from_raw(dict.new())
+pub fn empty_table() -> values.RawServiceTable {
+  dict.new()
 }
 
 pub fn keys(raws: List(String)) -> List(identity.ServiceKey) {
@@ -84,7 +114,7 @@ pub fn make_delta_effect(
   steps: List(
     #(
       values.RawServiceTable,
-      List(#(identity.ServiceKey, values.ServiceValue)),
+      List(#(identity.ServiceKey, values.ServiceEntry)),
       Undo,
     ),
   ),
@@ -107,7 +137,7 @@ pub fn component_with_deltas(
   steps: List(
     #(
       values.RawServiceTable,
-      List(#(identity.ServiceKey, values.ServiceValue)),
+      List(#(identity.ServiceKey, values.ServiceEntry)),
       Undo,
     ),
   ),

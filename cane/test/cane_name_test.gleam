@@ -1,5 +1,6 @@
 import cane/model/identity
 import cane/model/values
+import gleam/dynamic
 
 pub fn instance_name_accepts_plain_name_test() {
   let assert Ok(name) = identity.name("a")
@@ -23,6 +24,25 @@ pub fn instance_name_generated_test() {
   assert got == "$0"
 }
 
+pub fn namespace_validation_test() {
+  let assert Ok(ns) = identity.namespace("alpha")
+  assert identity.namespace_to_string(ns) == "alpha"
+  assert !identity.is_global(ns)
+  assert identity.namespace("") == Error(identity.InvalidNamespace(raw: ""))
+  assert identity.namespace("$x") == Error(identity.InvalidNamespace(raw: "$x"))
+  let global_ns = identity.global()
+  assert identity.is_global(global_ns)
+  assert identity.namespace_to_string(global_ns) == "$global"
+}
+
+pub fn instance_id_parts_test() {
+  let assert Ok(ns) = identity.namespace("alpha")
+  let assert Ok(name) = identity.name("worker")
+  let id = identity.instance_id(ns, name)
+  assert identity.id_namespace(id) == ns
+  assert identity.id_name(id) == name
+}
+
 pub fn service_key_validation_test() {
   let assert Ok(key) = identity.key("ns/a")
   assert identity.key_to_string(key) == "ns/a"
@@ -33,6 +53,8 @@ pub fn service_key_validation_test() {
 }
 
 pub fn value_roundtrip_test() {
-  assert values.new("hello") |> values.to_string == "hello"
-  assert values.new("") |> values.to_string == ""
+  let value: values.Value = dynamic.string("hello")
+  let entry: values.ServiceEntry = fn(_metadata) { value }
+  assert entry([]) == dynamic.string("hello")
+  assert entry([dynamic.int(1)]) == dynamic.string("hello")
 }

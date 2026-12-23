@@ -13,23 +13,32 @@ pub type InvalidName =
 pub type InstanceName =
   identity.InstanceName
 
+pub type InvalidNamespace =
+  identity.InvalidNamespace
+
+pub type Namespace =
+  identity.Namespace
+
+pub type InstanceId =
+  identity.InstanceId
+
 pub type InvalidKey =
   identity.InvalidKey
 
 pub type ServiceKey =
   identity.ServiceKey
 
-pub type ServiceValue =
-  values.ServiceValue
+pub type Value =
+  values.Value
+
+pub type ServiceEntry =
+  values.ServiceEntry
 
 pub type RawServiceTable =
   values.RawServiceTable
 
 pub type ServiceTable =
   values.ServiceTable
-
-pub type ServiceTableView =
-  values.ServiceTableView
 
 pub type Providers =
   values.Providers

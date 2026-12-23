@@ -9,66 +9,73 @@ import support/fixtures
 
 pub fn undo_apply_test() {
   let original = fixtures.table([#("ns/a", "1")])
-  assert changes.apply(original, Withdraw(fixtures.key("ns/a"))) == dict.new()
-  assert changes.apply(
+  assert dict.is_empty(changes.apply(original, Withdraw(fixtures.key("ns/a"))))
+  let restored =
+    changes.apply(
       dict.new(),
-      Restore(fixtures.key("ns/a"), fixtures.value("1")),
+      Restore(fixtures.key("ns/a"), fixtures.entry("1")),
     )
-    == original
-  assert changes.apply(original, Custom("noop")) == original
-  assert changes.apply_all(fixtures.table([#("ns/a", "2")]), [
-      Restore(fixtures.key("ns/a"), fixtures.value("1")),
+  assert fixtures.read_table(restored) == fixtures.read_table(original)
+  let custom = changes.apply(original, Custom("noop"))
+  assert fixtures.read_table(custom) == fixtures.read_table(original)
+  let changed = fixtures.table([#("ns/a", "2")])
+  let restored_one =
+    changes.apply_all(changed, [
+      Restore(fixtures.key("ns/a"), fixtures.entry("1")),
     ])
-    == fixtures.table([#("ns/a", "1")])
-  assert changes.apply_all(fixtures.table([#("ns/a", "2")]), [
-      Restore(fixtures.key("ns/a"), fixtures.value("1")),
+  assert fixtures.read_table(restored_one)
+    == fixtures.read_table(fixtures.table([#("ns/a", "1")]))
+  assert dict.is_empty(
+    changes.apply_all(changed, [
+      Restore(fixtures.key("ns/a"), fixtures.entry("1")),
       Withdraw(fixtures.key("ns/a")),
-    ])
-    == dict.new()
+    ]),
+  )
 }
 
 pub fn service_table_validation_test() {
   let provides = fixtures.keys(["ns/a"])
   let raw = fixtures.table([#("ns/a", "1")])
   let assert Ok(table) = values.verify(provides, raw)
-  assert values.to_raw(table) == raw
+  assert fixtures.read_table(values.to_raw(table)) == fixtures.read_table(raw)
   assert dict.is_empty(values.to_raw(values.empty_service_table()))
   assert case values.verify(provides, fixtures.table([#("ns/b", "1")])) {
     Ok(_) -> False
     Error(values.UndeclaredKey(key: key)) -> key == fixtures.key("ns/b")
   }
   let assert Ok(updated) =
-    values.set_value(provides, table, fixtures.key("ns/a"), fixtures.value("2"))
-  assert values.to_raw(updated) == fixtures.table([#("ns/a", "2")])
+    values.set_entry(provides, table, fixtures.key("ns/a"), fixtures.entry("2"))
+  let assert Some(stored) =
+    values.lookup(values.to_raw(updated), fixtures.key("ns/a"))
+  assert fixtures.read(stored) == fixtures.value("2")
   assert case
-    values.set_value(provides, table, fixtures.key("ns/b"), fixtures.value("2"))
+    values.set_entry(provides, table, fixtures.key("ns/b"), fixtures.entry("2"))
   {
     Ok(_) -> False
     Error(values.UndeclaredKey(key: key)) -> key == fixtures.key("ns/b")
   }
-  assert values.get(values.view(updated), fixtures.key("ns/a"))
-    == Some(fixtures.value("2"))
-  assert values.has_key(values.view(updated), fixtures.key("ns/a"))
-  assert !values.has_key(values.view(updated), fixtures.key("ns/b"))
+  assert values.has_key(values.to_raw(updated), fixtures.key("ns/a"))
+  assert !values.has_key(values.to_raw(updated), fixtures.key("ns/b"))
 }
 
 pub fn iterator_owner_and_termination_test() {
   let ctx =
     effect.new(
-      fixtures.name("a"),
-      fixtures.empty_view(),
+      fixtures.id("a"),
+      fixtures.empty_table(),
       values.empty_providers(),
-      fixtures.empty_view(),
+      fixtures.empty_table(),
     )
-  let done = effect.done() |> effect.owned_by(fixtures.name("a"))
+  let done = effect.done() |> effect.owned_by(fixtures.id("a"))
   assert effect.next(done, ctx) == Ok(None)
 }
 
 pub fn env_generated_name_test() {
-  let #(env_state, generated) = env.next_name(env.empty())
-  assert env_state.next_generated == 1
+  let #(env_state, generated) = env.next_name(env.empty(), fixtures.global())
+  assert env.node(env_state, fixtures.global()).next_generated == 1
   assert identity.name_to_string(generated) == "$0"
-  assert env.find(env_state, generated) == None
+  assert env.find(env_state, identity.instance_id(fixtures.global(), generated))
+    == None
 }
 
 pub fn table_sorted_keys_test() {

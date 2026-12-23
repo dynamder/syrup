@@ -7,10 +7,13 @@ import cane/kernel/instance.{
   loading_parts, unloading_parts,
 }
 import cane/model/effect.{type Context}
-import cane/model/identity.{type InstanceName, type ServiceKey, name_to_string}
+import cane/model/identity.{
+  type InstanceId, type Namespace, type ServiceKey, id_namespace, instance_id,
+  name_to_string,
+}
 import cane/model/protocol.{type Error, UnknownInstance}
 import cane/model/values.{
-  type Providers, type ServiceTableView, type ServiceValue,
+  type Providers, type RawServiceTable, type ServiceEntry,
 }
 import gleam/dict
 import gleam/list
@@ -18,29 +21,34 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
-fn sorted_entries(
-  table: dict.Dict(InstanceName, a),
-) -> List(#(InstanceName, a)) {
-  table
+fn active_entries_in(
+  env: Env,
+  namespace: Namespace,
+) -> List(#(InstanceId, Instance(Active))) {
+  env.node(env, namespace).active
   |> dict.to_list
   |> list.sort(fn(left, right) {
     string.compare(name_to_string(left.0), name_to_string(right.0))
   })
+  |> list.map(fn(entry) { #(instance_id(namespace, entry.0), entry.1) })
 }
 
-pub fn visible_services(env: Env) -> ServiceTableView {
-  sorted_entries(env.active)
+pub fn visible_services(env: Env, namespace: Namespace) -> RawServiceTable {
+  active_entries_in(env, namespace)
   |> list.fold(dict.new(), fn(services, entry) {
     dict.merge(services, values.to_raw(entry.1.data.service_table))
   })
-  |> values.from_raw
 }
 
-pub fn provider_of(env: Env, key: ServiceKey) -> Option(InstanceName) {
+pub fn provider_of(
+  env: Env,
+  namespace: Namespace,
+  key: ServiceKey,
+) -> Option(InstanceId) {
   case
-    sorted_entries(env.active)
+    active_entries_in(env, namespace)
     |> list.find(fn(entry) {
-      dict.has_key(values.to_raw(entry.1.data.service_table), key)
+      values.has_key(values.to_raw(entry.1.data.service_table), key)
     })
   {
     Ok(entry) -> Some(entry.0)
@@ -48,34 +56,47 @@ pub fn provider_of(env: Env, key: ServiceKey) -> Option(InstanceName) {
   }
 }
 
-pub fn deps_satisfied(env: Env, deps: List(ServiceKey)) -> Bool {
-  let services = visible_services(env)
+pub fn deps_satisfied(
+  env: Env,
+  namespace: Namespace,
+  deps: List(ServiceKey),
+) -> Bool {
+  let services = visible_services(env, namespace)
   list.all(deps, fn(key) { values.has_key(services, key) })
 }
 
-fn providers_for_deps(env: Env, deps: List(ServiceKey)) -> Providers {
+fn providers_for_deps(
+  env: Env,
+  namespace: Namespace,
+  deps: List(ServiceKey),
+) -> Providers {
   list.fold(deps, values.empty_providers(), fn(providers, key) {
-    case provider_of(env, key) {
+    case provider_of(env, namespace, key) {
       Some(provider) -> dict.insert(providers, key, provider)
       None -> providers
     }
   })
 }
 
-fn required_providers_for(env: Env, data: InstanceData) -> Option(Providers) {
-  case data.retired || !deps_satisfied(env, data.deps) {
+fn required_providers_for(
+  env: Env,
+  id: InstanceId,
+  data: InstanceData,
+) -> Option(Providers) {
+  let namespace = id_namespace(id)
+  case data.retired || !deps_satisfied(env, namespace, data.deps) {
     True -> None
-    False -> Some(providers_for_deps(env, data.deps))
+    False -> Some(providers_for_deps(env, namespace, data.deps))
   }
 }
 
 pub fn required_providers(
   env: Env,
-  name: InstanceName,
+  id: InstanceId,
 ) -> Result(Option(Providers), Error) {
-  case env.find(env, name) {
-    None -> Error(UnknownInstance(name))
-    Some(entry) -> Ok(required_providers_for(env, entry_data(entry)))
+  case env.find(env, id) {
+    None -> Error(UnknownInstance(id))
+    Some(entry) -> Ok(required_providers_for(env, id, entry_data(entry)))
   }
 }
 
@@ -98,11 +119,11 @@ pub fn entry_providers(entry: Entry) -> Option(Providers) {
 }
 
 fn entry_depends_on(
-  target: InstanceName,
-  other_name: InstanceName,
+  target: InstanceId,
+  other_id: InstanceId,
   other: Entry,
 ) -> Bool {
-  case other_name == target {
+  case other_id == target {
     True -> False
     False ->
       case entry_providers(other) {
@@ -116,7 +137,7 @@ fn entry_depends_on(
 fn providers_reference(
   deps: List(ServiceKey),
   providers: Providers,
-  target: InstanceName,
+  target: InstanceId,
 ) -> Bool {
   list.any(deps, fn(key) { provider_is(providers, key, target) })
 }
@@ -124,7 +145,7 @@ fn providers_reference(
 fn provider_is(
   providers: Providers,
   key: ServiceKey,
-  target: InstanceName,
+  target: InstanceId,
 ) -> Bool {
   case values.get_provider(providers, key) {
     Ok(provider) -> provider == target
@@ -132,28 +153,36 @@ fn provider_is(
   }
 }
 
-pub fn has_dependents(env: Env, name: InstanceName) -> Bool {
+pub fn has_dependents(env: Env, id: InstanceId) -> Bool {
   env.all_entries(env)
-  |> list.any(fn(entry) { entry_depends_on(name, entry.0, entry.1) })
+  |> list.any(fn(entry) { entry_depends_on(id, entry.0, entry.1) })
 }
 
-fn inactive_settled(env: Env, instance: Instance(Inactive)) -> Bool {
+fn inactive_settled(
+  env: Env,
+  id: InstanceId,
+  instance: Instance(Inactive),
+) -> Bool {
   case instance.data.failure {
     Some(_) -> True
     None ->
-      case required_providers_for(env, instance.data) {
+      case required_providers_for(env, id, instance.data) {
         None -> True
         Some(_) -> False
       }
   }
 }
 
-fn active_settled(env: Env, instance: Instance(Active)) -> Bool {
+fn active_settled(
+  env: Env,
+  id: InstanceId,
+  instance: Instance(Active),
+) -> Bool {
   case instance.data.failure {
     Some(_) -> True
     None -> {
       let #(_, providers) = active_parts(instance)
-      case required_providers_for(env, instance.data) {
+      case required_providers_for(env, id, instance.data) {
         Some(required) -> values.same_providers(required, providers)
         None -> False
       }
@@ -162,64 +191,64 @@ fn active_settled(env: Env, instance: Instance(Active)) -> Bool {
 }
 
 pub fn is_settled(env: Env) -> Bool {
-  dict.is_empty(env.loading)
-  && dict.is_empty(env.unloading)
-  && list.all(dict.to_list(env.inactive), fn(entry) {
-    inactive_settled(env, entry.1)
-  })
-  && list.all(dict.to_list(env.active), fn(entry) {
-    active_settled(env, entry.1)
+  env.all_entries(env)
+  |> list.all(fn(entry) {
+    case entry.1 {
+      InactiveEntry(instance) -> inactive_settled(env, entry.0, instance)
+      ActiveEntry(instance) -> active_settled(env, entry.0, instance)
+      LoadingEntry(_) -> False
+      UnloadingEntry(_) -> False
+    }
   })
 }
 
-fn find_entry(env: Env, name: InstanceName) -> Result(Entry, Nil) {
-  case env.find(env, name) {
+fn find_entry(env: Env, id: InstanceId) -> Result(Entry, Nil) {
+  case env.find(env, id) {
     Some(entry) -> Ok(entry)
     None -> Error(Nil)
   }
 }
 
-fn dep_value(
+fn dep_entry(
   env: Env,
   key: ServiceKey,
   providers: Providers,
-) -> Result(ServiceValue, Nil) {
-  use provider_name <- result.try(values.get_provider(providers, key))
-  use entry <- result.try(find_entry(env, provider_name))
-  case values.get(values.view(entry_data(entry).service_table), key) {
-    Some(value) -> Ok(value)
+) -> Result(ServiceEntry, Nil) {
+  use provider_id <- result.try(values.get_provider(providers, key))
+  use entry <- result.try(find_entry(env, provider_id))
+  case values.lookup(values.to_raw(entry_data(entry).service_table), key) {
+    Some(found) -> Ok(found)
     None -> Error(Nil)
   }
 }
 
-pub fn dep_values(
+pub fn dep_entries(
   env: Env,
   deps: List(ServiceKey),
   providers: Providers,
-) -> ServiceTableView {
-  list.fold(deps, dict.new(), fn(values_by_key, key) {
-    case dep_value(env, key, providers) {
-      Ok(value) -> dict.insert(values_by_key, key, value)
-      Error(Nil) -> values_by_key
+) -> RawServiceTable {
+  list.fold(deps, dict.new(), fn(entries_by_key, key) {
+    case dep_entry(env, key, providers) {
+      Ok(entry) -> dict.insert(entries_by_key, key, entry)
+      Error(Nil) -> entries_by_key
     }
   })
-  |> values.from_raw
 }
 
 pub fn context_for(
   env: Env,
-  name: InstanceName,
+  id: InstanceId,
   providers: Providers,
 ) -> Result(Context, Error) {
-  case env.find(env, name) {
-    None -> Error(UnknownInstance(name))
+  case env.find(env, id) {
+    None -> Error(UnknownInstance(id))
     Some(entry) -> {
       let data = entry_data(entry)
       Ok(effect.new(
-        name,
-        values.view(data.service_table),
+        id,
+        values.to_raw(data.service_table),
         providers,
-        dep_values(env, data.deps, providers),
+        dep_entries(env, data.deps, providers),
       ))
     }
   }

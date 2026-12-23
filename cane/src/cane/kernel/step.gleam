@@ -1,4 +1,6 @@
-import cane/kernel/env.{type Env}
+import cane/kernel/env.{
+  type Env, ActiveEntry, InactiveEntry, LoadingEntry, UnloadingEntry,
+}
 import cane/kernel/instance.{
   type Instance, type Loading, active_parts, loading_parts,
 }
@@ -8,7 +10,10 @@ import cane/model/effect.{
   type IteratorError, ContextMismatch, Instantiate, IteratorNotBound, Raise,
   Yield,
 }
-import cane/model/identity.{type InstanceName, name_to_string}
+import cane/model/identity.{
+  type InstanceId, type InstanceName, type Namespace, instance_id,
+  name_to_string,
+}
 import cane/model/protocol.{
   type Error, type Event, Insert, InsertAnonymous, InsertChild, Remove, Retire,
 }
@@ -24,9 +29,9 @@ pub type InterruptBranch {
   Abort
 }
 
-fn iterator_error(name: InstanceName, error: IteratorError) -> Error {
+fn iterator_error(id: InstanceId, error: IteratorError) -> Error {
   case error {
-    IteratorNotBound -> protocol.IteratorNotBound(name)
+    IteratorNotBound -> protocol.IteratorNotBound(id)
     ContextMismatch(expected, actual) ->
       protocol.IteratorContextMismatch(expected, actual)
   }
@@ -40,16 +45,48 @@ fn sorted_names(table: Dict(InstanceName, a)) -> List(InstanceName) {
   })
 }
 
+fn ids_in(namespace: Namespace, names: List(InstanceName)) -> List(InstanceId) {
+  list.map(names, fn(name) { instance_id(namespace, name) })
+}
+
+fn active_ids(env: Env) -> List(InstanceId) {
+  env.namespaces(env)
+  |> list.flat_map(fn(namespace) {
+    ids_in(namespace, sorted_names(env.node(env, namespace).active))
+  })
+}
+
+fn loading_ids(env: Env) -> List(InstanceId) {
+  env.namespaces(env)
+  |> list.flat_map(fn(namespace) {
+    ids_in(namespace, sorted_names(env.node(env, namespace).loading))
+  })
+}
+
+fn unloading_ids(env: Env) -> List(InstanceId) {
+  env.namespaces(env)
+  |> list.flat_map(fn(namespace) {
+    ids_in(namespace, sorted_names(env.node(env, namespace).unloading))
+  })
+}
+
+fn inactive_ids(env: Env) -> List(InstanceId) {
+  env.namespaces(env)
+  |> list.flat_map(fn(namespace) {
+    ids_in(namespace, sorted_names(env.node(env, namespace).inactive))
+  })
+}
+
 fn apply_event(env: Env, event: Event) -> Result(Env, Error) {
   case event {
-    Insert(name, component) -> operations.insert(env, name, component)
-    InsertChild(name, parent, component) ->
-      operations.insert_child(env, parent, name, component)
-    InsertAnonymous(component) ->
-      operations.insert_anonymous(env, component)
+    Insert(id, component) -> operations.insert(env, id, component)
+    InsertChild(id, parent, component) ->
+      operations.insert_child(env, id, parent, component)
+    InsertAnonymous(namespace, component) ->
+      operations.insert_anonymous(env, namespace, component)
       |> result.map(fn(inserted) { inserted.0 })
-    Retire(name) -> operations.retire(env, name)
-    Remove(name) -> operations.remove(env, name)
+    Retire(id) -> operations.retire(env, id)
+    Remove(id) -> operations.remove(env, id)
   }
 }
 
@@ -64,15 +101,14 @@ fn target_is_current(
 }
 
 fn apply_names(
-  names: List(InstanceName),
+  ids: List(InstanceId),
   env: Env,
-  apply_one: fn(Env, InstanceName) ->
-    Result(#(Env, List(protocol.Action)), Error),
+  apply_one: fn(Env, InstanceId) -> Result(#(Env, List(protocol.Action)), Error),
 ) -> Result(#(Env, List(protocol.Action)), Error) {
   use #(env, actions) <- result.try(
-    list.try_fold(names, #(env, []), fn(state, name) {
+    list.try_fold(ids, #(env, []), fn(state, id) {
       let #(current, actions) = state
-      use #(next, new_actions) <- result.try(apply_one(current, name))
+      use #(next, new_actions) <- result.try(apply_one(current, id))
       Ok(#(next, list.append(actions, new_actions)))
     }),
   )
@@ -81,73 +117,73 @@ fn apply_names(
 
 fn leave_one(
   env: Env,
-  name: InstanceName,
+  id: InstanceId,
 ) -> Result(#(Env, List(protocol.Action)), Error) {
-  case dict.get(env.active, name) {
-    Error(Nil) -> Ok(#(env, []))
-    Ok(instance) -> {
+  case env.find(env, id) {
+    Some(ActiveEntry(instance)) -> {
       let #(_, required) = active_parts(instance)
-      use target <- result.try(query.required_providers(env, name))
+      use target <- result.try(query.required_providers(env, id))
       case target_is_current(target, required) {
         True -> Ok(#(env, []))
-        False -> operations.stop_providing(env, name, instance)
+        False -> operations.stop_providing(env, id, instance)
       }
     }
+    _ -> Ok(#(env, []))
   }
 }
 
 fn unload_one(
   env: Env,
-  name: InstanceName,
+  id: InstanceId,
 ) -> Result(#(Env, List(protocol.Action)), Error) {
-  case dict.get(env.unloading, name) {
-    Error(Nil) -> Ok(#(env, []))
-    Ok(instance) ->
-      case query.has_dependents(env, name) {
+  case env.find(env, id) {
+    Some(UnloadingEntry(instance)) ->
+      case query.has_dependents(env, id) {
         True -> Ok(#(env, []))
-        False -> operations.finish_unloading(env, name, instance)
+        False -> operations.finish_unloading(env, id, instance)
       }
+    _ -> Ok(#(env, []))
   }
 }
 
 fn begin_one(
   env: Env,
-  name: InstanceName,
+  id: InstanceId,
 ) -> Result(#(Env, List(protocol.Action)), Error) {
-  case dict.get(env.inactive, name) {
-    Error(Nil) -> Ok(#(env, []))
-    Ok(instance) -> {
-      use target <- result.try(query.required_providers(env, name))
+  case env.find(env, id) {
+    Some(InactiveEntry(instance)) -> {
+      use target <- result.try(query.required_providers(env, id))
       case instance.data.failure, target {
         Some(_), _ -> Ok(#(env, []))
         None, None -> Ok(#(env, []))
         None, Some(_) -> {
-          use next <- result.try(operations.start_loading(env, name, instance))
+          use next <- result.try(operations.start_loading(env, id, instance))
           Ok(#(next, []))
         }
       }
     }
+    _ -> Ok(#(env, []))
   }
 }
 
 fn probe_equal_target(
   env: Env,
-  name: InstanceName,
+  id: InstanceId,
   instance: Instance(Loading),
   remaining: effect.Iterator,
   required: values.Providers,
 ) -> Result(#(Env, List(protocol.Action)), Error) {
-  use ctx <- result.try(query.context_for(env, name, required))
+  use ctx <- result.try(query.context_for(env, id, required))
   use next_step <- result.try(
     effect.next(remaining, ctx)
-    |> result.map_error(fn(error) { iterator_error(name, error) }),
+    |> result.map_error(fn(error) { iterator_error(id, error) }),
   )
   case next_step {
-    None -> operations.complete_loading(env, name, instance)
+    None -> operations.complete_loading(env, id, instance)
     Some(Yield(delta, undo, next)) -> {
       use next_env <- result.try(operations.apply_step(
         env,
-        name,
+        id,
         instance,
         delta,
         undo,
@@ -158,7 +194,7 @@ fn probe_equal_target(
     Some(Instantiate(component, next)) -> {
       use next_env <- result.try(operations.apply_instantiate(
         env,
-        name,
+        id,
         instance,
         component,
         next,
@@ -168,7 +204,7 @@ fn probe_equal_target(
     Some(Raise(reason)) -> {
       use next_env <- result.try(operations.fail_loading(
         env,
-        name,
+        id,
         instance,
         reason,
       ))
@@ -179,7 +215,7 @@ fn probe_equal_target(
 
 fn probe_interrupted_target(
   env: Env,
-  name: InstanceName,
+  id: InstanceId,
   instance: Instance(Loading),
   remaining: effect.Iterator,
   required: values.Providers,
@@ -187,20 +223,20 @@ fn probe_interrupted_target(
 ) -> Result(#(Env, List(protocol.Action)), Error) {
   case branch {
     Abort -> {
-      use next_env <- result.try(operations.abort_loading(env, name, instance))
+      use next_env <- result.try(operations.abort_loading(env, id, instance))
       Ok(#(next_env, []))
     }
     Land -> {
-      use ctx <- result.try(query.context_for(env, name, required))
+      use ctx <- result.try(query.context_for(env, id, required))
       use next_step <- result.try(
         effect.next(remaining, ctx)
-        |> result.map_error(fn(error) { iterator_error(name, error) }),
+        |> result.map_error(fn(error) { iterator_error(id, error) }),
       )
       case next_step {
         None -> {
           use next_env <- result.try(operations.interrupt_loading(
             env,
-            name,
+            id,
             instance,
             None,
           ))
@@ -209,7 +245,7 @@ fn probe_interrupted_target(
         Some(Yield(delta, undo, _)) -> {
           use next_env <- result.try(operations.interrupt_loading(
             env,
-            name,
+            id,
             instance,
             Some(#(delta, undo)),
           ))
@@ -218,7 +254,7 @@ fn probe_interrupted_target(
         Some(Instantiate(component, _)) -> {
           use next_env <- result.try(operations.interrupt_instantiate(
             env,
-            name,
+            id,
             instance,
             component,
           ))
@@ -227,7 +263,7 @@ fn probe_interrupted_target(
         Some(Raise(reason)) -> {
           use next_env <- result.try(operations.fail_loading(
             env,
-            name,
+            id,
             instance,
             reason,
           ))
@@ -240,20 +276,19 @@ fn probe_interrupted_target(
 
 fn probe_one(
   env: Env,
-  name: InstanceName,
+  id: InstanceId,
   branch: InterruptBranch,
 ) -> Result(#(Env, List(protocol.Action)), Error) {
-  case dict.get(env.loading, name) {
-    Error(Nil) -> Ok(#(env, []))
-    Ok(instance) -> {
+  case env.find(env, id) {
+    Some(LoadingEntry(instance)) -> {
       let #(remaining, _, required) = loading_parts(instance)
-      use target <- result.try(query.required_providers(env, name))
+      use target <- result.try(query.required_providers(env, id))
       case target_is_current(target, required) {
-        True -> probe_equal_target(env, name, instance, remaining, required)
+        True -> probe_equal_target(env, id, instance, remaining, required)
         False ->
           probe_interrupted_target(
             env,
-            name,
+            id,
             instance,
             remaining,
             required,
@@ -261,27 +296,28 @@ fn probe_one(
           )
       }
     }
+    _ -> Ok(#(env, []))
   }
 }
 
 fn leave_phase(env: Env) -> Result(#(Env, List(protocol.Action)), Error) {
-  apply_names(sorted_names(env.active), env, leave_one)
+  apply_names(active_ids(env), env, leave_one)
 }
 
 fn unload_phase(env: Env) -> Result(#(Env, List(protocol.Action)), Error) {
-  apply_names(sorted_names(env.unloading), env, unload_one)
+  apply_names(unloading_ids(env), env, unload_one)
 }
 
 fn begin_phase(env: Env) -> Result(#(Env, List(protocol.Action)), Error) {
-  apply_names(sorted_names(env.inactive), env, begin_one)
+  apply_names(inactive_ids(env), env, begin_one)
 }
 
 fn probe_phase(
   env: Env,
   branch: InterruptBranch,
 ) -> Result(#(Env, List(protocol.Action)), Error) {
-  apply_names(sorted_names(env.loading), env, fn(current, name) {
-    probe_one(current, name, branch)
+  apply_names(loading_ids(env), env, fn(current, id) {
+    probe_one(current, id, branch)
   })
 }
 
