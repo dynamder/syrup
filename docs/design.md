@@ -4,7 +4,6 @@
 - 修订说明（v0.8，2026-12-24）：内核按工程可读性重构并整理模块边界：数据与接口归 `cane/src/cane/model/`（`identity` / `values` / `changes` / `effect` / `protocol`），内核归 `cane/src/cane/kernel/`（`instance` / `env` / `query` / `operations` / `step` / `invariant`）；`State` 改为 `Env`（按阶段分四张表），阶段 `Inactive` / `Loading` / `Active` / `Unloading` 与 `Instance(phase)` 类型状态同归 `kernel/instance`；`Loading` 改名 `Loading`；`rules.gleam` 改为 `kernel/operations.gleam`；`query.gleam` 改为 `kernel/query.gleam`；`required_providers` 改为 `required_providers`；`Resolution` 改为 `Providers`；`Bindings` 合并入 `Update`（`InstanceData.bindings` 直接存 `Update`）；`Instance.outcome` 改为 `failure`；`equiv`、旧 `providers.insert`、`context.providers` 与 `step.stabilize` 已删除。语义与论文契约未变。
 - 修订说明（v0.7，2026-12-23）：`Context` 增加依赖值读取投影 `dep_values`（`σ_m | d_n`，经 committed ω 读，Def 55(2) p38）；读依赖值已提供、写依赖键仍不提供（组件语言裁剪，规则与定理不变）。
 - 修订说明：v0.6：`Value` 改名 `ServiceValue`（模块 `cane/model/values`）；终止探测协议已由人确认为等价变换；语义未变。v0.5：对齐 cane spec v3.2（论文术语↔工程命名映射表、§5.1/§5.3 按 `Instance`/`Update`/`Providers`/`Undo`/`Context`/`next -> Option(Step)`/`owned_by` 对齐、补充注册表键与实例名字必须是 binary 且禁止 atom 的约束）；此前 v0.4：补回 interception 用途说明、§5.1 示意类型对齐并标注仅示意；v0.3：效应模型改为内核自驱纯闭包迭代器 + M1 host-applies-δ；v0.2：理论层按论文 arXiv:2608.25512 校订。
-- v0.2 清单外调整：v0.2 除 42 条清单外还做了若干一致性调整，逐条见 `docs/tmp/cane/design-revision-log.md` 的“顺带调整”一节。
 - 范围：内核语义、进程与通信模型、类型化策略、扩展规则、验收测试与路线图
 - 目标读者：syrup 作者及后续贡献者
 
@@ -237,7 +236,7 @@ pub type Env {
 
 - 阶段载荷中 `Loading` 携带剩余迭代器、已累积 undo 栈与固化 providers；`Active`/`Unloading` 携带 undo 栈与固化 providers；`Inactive` 不携带运行态。`InstanceData.bindings` 直接存已验证的 `Update`，不再有单独的 `Bindings` 类型。`Loading.remaining` 必须与实例同名 owner（`effect.owned_by`）。
 - `Context.dep_values` 是 `σ_m | d_n` 投影（Def 55(2)，p38）：键域恰为该实例声明的依赖键，读经 committed `providers`（不是当前解析）；键缺席合法（不 panic、不报错）。有 `Env` 时经 `query.context_for` 装配，`effect.new/4` 只用于无 `Env` 的合成场景。读依赖值已提供、写依赖键仍不提供（组件语言裁剪，规则与定理不变）。
-- `Undo` 语义上是任意上下文变换函数（Def 8/17，p12/15），其“确实复原”的见证由组件作者负责、内核不验证（p59）；`Undo` 构造器枚举（撤回提供、退订事件、移除工具、取消定时器、停止子进程等）是 M0 的编码选择（实现选择，论文未规定）；事件/工具/定时器概念不在论文中。M0 编码收为 `Withdraw(ServiceKey)` / `Restore(ServiceKey, ServiceValue)` / `Custom(String)` 三构造器（`docs/tmp/cane/spec.md` §2），语义同此。组件进程内的清理闭包由组件在优雅卸载路径执行（实现选择，论文未规定）。
+- `Undo` 语义上是任意上下文变换函数（Def 8/17，p12/15），其“确实复原”的见证由组件作者负责、内核不验证（p59）；`Undo` 构造器枚举（撤回提供、退订事件、移除工具、取消定时器、停止子进程等）是 M0 的编码选择（实现选择，论文未规定）；事件/工具/定时器概念不在论文中。M0 编码收为 `Withdraw(ServiceKey)` / `Restore(ServiceKey, ServiceValue)` / `Custom(String)` 三构造器（见 `cane/src/cane/model/changes.gleam` 与 `docs/architecture.md` §3），语义同此。组件进程内的清理闭包由组件在优雅卸载路径执行（实现选择，论文未规定）。
 - M1 的 `generation`/`epoch`/`pid` 是外壳扩展字段（实现选择，论文未规定；当前 M0 不包含）。论文的 ω 只记提供者身份（Def 49，p32；p63 的 uid 永不复用）。
 - 依赖满足判定：`deps ⊆ dom(σ_γ)`（σ_γ 由所有 Active 实例的自身绑定表并出，p18 式(22)；p33 式(46)）；激活时把每个依赖键解析成 `Providers`（ω：依赖键 → 提供者名字，只记身份）固化进 `Loading`/`Active`/`Unloading`（Def 49，p32；p36）。
 - 反向依赖表 `relied_by` 不单独持久化，可由所有 providers 推导；L-Unload 的守卫 `¬has_dependents`：存在其它实例 m≠n 处于 installed（非 Inactive，含 `Loading`/`Active`/`Unloading`）且其 providers 把某声明键解析到 n 时，n 被 rely；引用必须来自其它实例（m≠n，自依赖不阻塞自身 L-Unload）（Def 54，p36）。
