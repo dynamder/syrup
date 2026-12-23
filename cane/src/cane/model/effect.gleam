@@ -73,7 +73,10 @@ pub type IterationStep {
 /// `next` 只接受与 owner 同名的 Context。
 /// 常见坑：`Yield.next` 必须重新 `owned_by` 同一 owner，否则下一步 `next` 会 panic。
 pub opaque type Iterator {
-  Iterator(owner: Option(InstanceName), next: fn(Context) -> Option(IterationStep))
+  Iterator(
+    owner: Option(InstanceName),
+    next: fn(Context) -> Option(IterationStep),
+  )
 }
 
 /// 由函数构造迭代器；此时尚未绑定 owner，必须先 `owned_by` 才能 `next`。

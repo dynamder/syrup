@@ -47,8 +47,8 @@ pub type UndeclaredKey =
 pub type Context =
   effect.Context
 
-pub type Step =
-  effect.Step
+pub type IterationStep =
+  effect.IterationStep
 
 pub type Iterator =
   effect.Iterator
