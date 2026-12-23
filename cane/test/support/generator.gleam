@@ -7,9 +7,11 @@ import cane/table.{type Table}
 import cane/undo.{type Undo, Custom, Restore, Withdraw}
 import cane/update.{type Update}
 import gleam/dict
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import qcheck
 
 pub type Edit {
   Put(key: String, value: String)
@@ -254,4 +256,399 @@ pub fn component_of(
     parsed_name,
     ComponentCtor(deps: unique_deps, provides: unique_provides, effect: effect),
   ))
+}
+
+pub type Ref {
+  Named(name: String)
+  Anon(slot: Int)
+}
+
+pub type Orchestration {
+  InsertSpec(spec: String)
+  InsertAnon(spec: String)
+  RetireSpec(ref: Ref)
+  RemoveSpec(ref: Ref)
+}
+
+pub type Scenario {
+  Scenario(
+    components: List(ComponentSpec),
+    orchestration: List(Orchestration),
+    max_script_len: Int,
+  )
+}
+
+pub type IllegalEvent {
+  IllegalDuplicateInsert(spec: String)
+  IllegalProviderConflict(spec: String)
+  IllegalUnknownRetire(name: String)
+  IllegalUnknownRemove(name: String)
+}
+
+pub type IllegalCase {
+  IllegalUndeclaredUpdate(value: String)
+  IllegalDuplicateName
+  IllegalProviderConflictCase(retired: Bool)
+  IllegalRemoveNotRetired
+  IllegalRemoveNotInactive
+  IllegalRemoveNonEmptyBindings
+  IllegalRemoveWithChild
+  IllegalRetireAgain
+  IllegalUnknownRetireCase
+  IllegalUnknownRemoveCase
+  IllegalNonReloadingAdvance
+  IllegalNonReloadingFinish
+  IllegalNonReloadingDivert
+  IllegalNonReloadingDivertWithoutStep
+  IllegalInvalidKey(index: Int)
+  IllegalInvalidName(index: Int)
+}
+
+pub type Sentinel {
+  SentinelRaise(reason: String)
+  SentinelYield(key: String, value: String)
+}
+
+type RawOp {
+  RawOp(kind: Int, arg: Int)
+}
+
+type LiveRef {
+  LiveRef(ref: Ref, spec: String, retired: Bool)
+}
+
+fn pool_name(index: Int) -> String {
+  "p" <> int.to_string(index)
+}
+
+fn pool_key(index: Int) -> String {
+  "ns/k" <> int.to_string(index)
+}
+
+fn max_int(a: Int, b: Int) -> Int {
+  case a >= b {
+    True -> a
+    False -> b
+  }
+}
+
+fn value_gen() -> qcheck.Generator(String) {
+  qcheck.map(qcheck.bounded_int(0, 2), fn(index) { "v" <> int.to_string(index) })
+}
+
+fn spec_name_gen() -> qcheck.Generator(String) {
+  qcheck.map(qcheck.bounded_int(0, 2), pool_name)
+}
+
+fn edit_gen(key: String) -> qcheck.Generator(Edit) {
+  qcheck.from_generators(
+    qcheck.map(value_gen(), fn(value) { Put(key, value) }),
+    [qcheck.return(Drop(key)), qcheck.return(NoChange)],
+  )
+}
+
+fn edit_list_gen(key: String, max_length: Int) -> qcheck.Generator(List(Edit)) {
+  qcheck.generic_list(edit_gen(key), qcheck.bounded_int(0, max_length))
+}
+
+fn totalized(edits: List(Edit), key: String, total: Bool) -> List(Edit) {
+  case total {
+    True -> list.append(edits, [Put(key, "tv")])
+    False -> edits
+  }
+}
+
+fn component_edits_gen(
+  key: String,
+  total: Bool,
+) -> qcheck.Generator(List(Edit)) {
+  let max_edits = case total {
+    True -> 3
+    False -> 4
+  }
+  qcheck.map(edit_list_gen(key, max_edits), fn(edits) {
+    totalized(edits, key, total)
+  })
+}
+
+fn deps_flags_gen() -> qcheck.Generator(List(Bool)) {
+  qcheck.fixed_length_list_from(qcheck.bool(), 2)
+}
+
+fn p2_deps(flags: List(Bool)) -> List(String) {
+  let candidates = [pool_key(0), pool_key(1)]
+  list.filter_map(list.zip(candidates, flags), fn(entry) {
+    case entry.1 {
+      True -> Ok(entry.0)
+      False -> Error(Nil)
+    }
+  })
+}
+
+fn pool_gen(total: Bool) -> qcheck.Generator(List(ComponentSpec)) {
+  let p0_edits = component_edits_gen(pool_key(0), total)
+  let p1_edits = component_edits_gen(pool_key(1), total)
+  let p2_edits = component_edits_gen(pool_key(2), total)
+  qcheck.map4(
+    p0_edits,
+    p1_edits,
+    deps_flags_gen(),
+    p2_edits,
+    fn(e0, e1, flags, e2) {
+      [
+        ComponentSpec(
+          name: pool_name(0),
+          deps: [],
+          provides: [pool_key(0)],
+          script: Script(edits: e0, raise_at: None, reason: ""),
+        ),
+        ComponentSpec(
+          name: pool_name(1),
+          deps: [pool_key(0)],
+          provides: [pool_key(1)],
+          script: Script(edits: e1, raise_at: None, reason: ""),
+        ),
+        ComponentSpec(
+          name: pool_name(2),
+          deps: p2_deps(flags),
+          provides: [pool_key(2)],
+          script: Script(edits: e2, raise_at: None, reason: ""),
+        ),
+      ]
+    },
+  )
+}
+
+fn raw_op_gen() -> qcheck.Generator(RawOp) {
+  qcheck.map2(qcheck.bounded_int(0, 3), qcheck.bounded_int(0, 5), fn(kind, arg) {
+    RawOp(kind: kind, arg: arg)
+  })
+}
+
+fn raw_ops_gen() -> qcheck.Generator(List(RawOp)) {
+  qcheck.generic_list(raw_op_gen(), qcheck.bounded_int(0, 8))
+}
+
+fn raw_ref(arg: Int) -> Result(Ref, Int) {
+  case arg {
+    0 -> Ok(Named(pool_name(0)))
+    1 -> Ok(Named(pool_name(1)))
+    2 -> Ok(Named(pool_name(2)))
+    3 -> Ok(Anon(0))
+    4 -> Ok(Anon(1))
+    5 -> Ok(Anon(2))
+    other -> Error(other)
+  }
+}
+
+fn spec_present(specs: List(String), spec: String) -> Bool {
+  list.contains(specs, spec)
+}
+
+fn remove_first_by_ref(refs: List(LiveRef), target: Ref) -> List(LiveRef) {
+  list.filter(refs, fn(live) { live.ref != target })
+}
+
+fn find_ref(refs: List(LiveRef), target: Ref) -> Result(LiveRef, Nil) {
+  list.find(refs, fn(live) { live.ref == target })
+}
+
+fn set_retired(refs: List(LiveRef), target: Ref) -> List(LiveRef) {
+  list.map(refs, fn(live) {
+    case live.ref == target {
+      True -> LiveRef(..live, retired: True)
+      False -> live
+    }
+  })
+}
+
+fn build_orchestration(ops: List(RawOp)) -> List(Orchestration) {
+  build_ops(ops, [], [], [], 0)
+}
+
+fn build_ops(
+  ops: List(RawOp),
+  specs: List(String),
+  refs: List(LiveRef),
+  acc: List(Orchestration),
+  anon_count: Int,
+) -> List(Orchestration) {
+  case ops {
+    [] -> list.reverse(acc)
+    [RawOp(kind, arg), ..rest] ->
+      case kind {
+        0 ->
+          case arg <= 2 && !spec_present(specs, pool_name(arg)) {
+            True -> {
+              let spec = pool_name(arg)
+              let live = LiveRef(ref: Named(spec), spec: spec, retired: False)
+              build_ops(
+                rest,
+                [spec, ..specs],
+                [live, ..refs],
+                [InsertSpec(spec), ..acc],
+                anon_count,
+              )
+            }
+            False -> build_ops(rest, specs, refs, acc, anon_count)
+          }
+        1 ->
+          case arg <= 2 && !spec_present(specs, pool_name(arg)) {
+            True -> {
+              let spec = pool_name(arg)
+              let live =
+                LiveRef(ref: Anon(anon_count), spec: spec, retired: False)
+              build_ops(
+                rest,
+                [spec, ..specs],
+                [live, ..refs],
+                [InsertAnon(spec), ..acc],
+                anon_count + 1,
+              )
+            }
+            False -> build_ops(rest, specs, refs, acc, anon_count)
+          }
+        2 ->
+          case raw_ref(arg) {
+            Ok(ref) ->
+              case find_ref(refs, ref) {
+                Error(Nil) -> build_ops(rest, specs, refs, acc, anon_count)
+                Ok(live) ->
+                  case live.retired {
+                    True -> build_ops(rest, specs, refs, acc, anon_count)
+                    False ->
+                      build_ops(
+                        rest,
+                        specs,
+                        set_retired(refs, ref),
+                        [RetireSpec(ref), ..acc],
+                        anon_count,
+                      )
+                  }
+              }
+            Error(_) -> build_ops(rest, specs, refs, acc, anon_count)
+          }
+        _ ->
+          case raw_ref(arg) {
+            Ok(ref) ->
+              case find_ref(refs, ref) {
+                Error(Nil) -> build_ops(rest, specs, refs, acc, anon_count)
+                Ok(live) ->
+                  case live.retired {
+                    False -> build_ops(rest, specs, refs, acc, anon_count)
+                    True ->
+                      build_ops(
+                        rest,
+                        list.filter(specs, fn(spec) { spec != live.spec }),
+                        remove_first_by_ref(refs, ref),
+                        [RemoveSpec(ref), ..acc],
+                        anon_count,
+                      )
+                  }
+              }
+            Error(_) -> build_ops(rest, specs, refs, acc, anon_count)
+          }
+      }
+  }
+}
+
+fn scripts_max_len(components: List(ComponentSpec)) -> Int {
+  list.fold(components, 0, fn(acc, spec) {
+    let ComponentSpec(_, _, _, Script(edits, _, _)) = spec
+    max_int(acc, list.length(edits))
+  })
+}
+
+fn scenario_of(components: List(ComponentSpec), ops: List(RawOp)) -> Scenario {
+  Scenario(
+    components: components,
+    orchestration: build_orchestration(ops),
+    max_script_len: scripts_max_len(components),
+  )
+}
+
+pub fn scenario_gen() -> qcheck.Generator(Scenario) {
+  qcheck.map2(pool_gen(False), raw_ops_gen(), scenario_of)
+}
+
+pub fn total_scenario_gen() -> qcheck.Generator(Scenario) {
+  qcheck.map2(pool_gen(True), raw_ops_gen(), scenario_of)
+}
+
+pub fn illegal_event_gen() -> qcheck.Generator(IllegalEvent) {
+  qcheck.from_generators(qcheck.map(spec_name_gen(), IllegalDuplicateInsert), [
+    qcheck.map(spec_name_gen(), IllegalProviderConflict),
+    qcheck.return(IllegalUnknownRetire(name: "ghost")),
+    qcheck.return(IllegalUnknownRemove(name: "ghost")),
+  ])
+}
+
+pub fn scenario_with_illegals_gen() -> qcheck.Generator(
+  #(Scenario, List(IllegalEvent)),
+) {
+  qcheck.map2(
+    scenario_gen(),
+    qcheck.generic_list(illegal_event_gen(), qcheck.bounded_int(0, 2)),
+    fn(scenario, illegals) { #(scenario, illegals) },
+  )
+}
+
+pub fn illegal_case_gen() -> qcheck.Generator(IllegalCase) {
+  qcheck.from_generators(qcheck.map(value_gen(), IllegalUndeclaredUpdate), [
+    qcheck.return(IllegalDuplicateName),
+    qcheck.map(qcheck.bool(), IllegalProviderConflictCase),
+    qcheck.return(IllegalRemoveNotRetired),
+    qcheck.return(IllegalRemoveNotInactive),
+    qcheck.return(IllegalRemoveNonEmptyBindings),
+    qcheck.return(IllegalRemoveWithChild),
+    qcheck.return(IllegalRetireAgain),
+    qcheck.return(IllegalUnknownRetireCase),
+    qcheck.return(IllegalUnknownRemoveCase),
+    qcheck.return(IllegalNonReloadingAdvance),
+    qcheck.return(IllegalNonReloadingFinish),
+    qcheck.return(IllegalNonReloadingDivert),
+    qcheck.return(IllegalNonReloadingDivertWithoutStep),
+    qcheck.map(qcheck.bounded_int(0, 5), IllegalInvalidKey),
+    qcheck.map(qcheck.bounded_int(0, 3), IllegalInvalidName),
+  ])
+}
+
+pub fn raise_script_gen() -> qcheck.Generator(Script) {
+  qcheck.map(edit_list_gen(pool_key(0), 4), fn(edits) {
+    Script(edits: edits, raise_at: None, reason: "boom")
+  })
+}
+
+pub fn sentinel_gen() -> qcheck.Generator(Sentinel) {
+  qcheck.from_generators(
+    qcheck.map(value_gen(), fn(value) {
+      SentinelYield(key: "ns/out", value: value)
+    }),
+    [
+      qcheck.map(value_gen(), fn(value) {
+        SentinelRaise(reason: "SENTINEL_" <> value)
+      }),
+    ],
+  )
+}
+
+pub fn sentinel_iterator(
+  sentinel: Sentinel,
+  raw_provides: List(String),
+) -> Result(Iterator, BuildError) {
+  case sentinel {
+    SentinelRaise(reason) ->
+      Ok(iterator.from_fn(fn(_ctx) { Some(Raise(reason)) }))
+    SentinelYield(raw_key, raw_value) -> {
+      use provides <- result.try(parse_keys(raw_provides, InvalidProvidedKey))
+      use key <- result.try(parse_edit_key(raw_key))
+      let bound = dict.from_list([#(key, service_value.new(raw_value))])
+      use accepted <- result.try(parse_update(provides, bound))
+      Ok(
+        iterator.from_fn(fn(_ctx) {
+          Some(Yield(accepted, Withdraw(key), iterator.done()))
+        }),
+      )
+    }
+  }
 }
