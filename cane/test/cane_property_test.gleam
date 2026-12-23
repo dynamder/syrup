@@ -1,6 +1,7 @@
 import cane/action.{type Action, Reject}
 import cane/bindings
 import cane/component.{type Component, Component as ComponentCtor}
+import cane/context
 import cane/derivation
 import cane/equiv
 import cane/event.{Insert, InsertAnonymous, Remove, Retire}
@@ -10,7 +11,7 @@ import cane/instance.{
 }
 import cane/instance_name.{type InstanceName}
 import cane/invariant
-import cane/iterator.{Yield}
+import cane/iterator.{type Iterator, type Step, Yield}
 import cane/kernel_error
 import cane/service_key.{type ServiceKey}
 import cane/service_value.{type ServiceValue}
@@ -5033,4 +5034,323 @@ fn thm80_orch_loop(
       )
     }
   }
+}
+
+const prop_reads = "prop_reads_confined_to_declared_deps_test"
+
+const confine_dep_pool = ["ns/k0", "ns/k1", "ns/k2", "ns/k3"]
+
+const confine_extra_pool = ["ns/x0", "ns/x1", "ns/x2", "ns/x3"]
+
+const confine_out_pool = ["ns/o0", "ns/o1", "ns/o2", "ns/o3"]
+
+type ConfineInput {
+  ConfineInput(
+    dep_flags: List(Bool),
+    extra_flags: List(Bool),
+    dep_levels: List(Int),
+  )
+}
+
+fn confine_dep_keys(flags: List(Bool), raws: List(String)) -> List(ServiceKey) {
+  list.zip(flags, raws)
+  |> list.filter_map(fn(entry) {
+    case entry.0 {
+      True -> Ok(key(entry.1))
+      False -> Error(Nil)
+    }
+  })
+}
+
+fn confine_dep_entries(
+  flags: List(Bool),
+  raws: List(String),
+  levels: List(Int),
+  prefix: String,
+) -> List(#(ServiceKey, ServiceValue)) {
+  list.zip(list.zip(flags, raws), levels)
+  |> list.filter_map(fn(entry) {
+    let #(#(flag, raw), level) = entry
+    case flag {
+      True -> Ok(#(key(raw), val(prefix <> int.to_string(level))))
+      False -> Error(Nil)
+    }
+  })
+}
+
+fn confine_extra_entries(
+  flags: List(Bool),
+  raws: List(String),
+  value_text: String,
+) -> List(#(ServiceKey, ServiceValue)) {
+  list.zip(flags, raws)
+  |> list.filter_map(fn(entry) {
+    case entry.0 {
+      True -> Ok(#(key(entry.1), val(value_text)))
+      False -> Error(Nil)
+    }
+  })
+}
+
+fn confine_effect(
+  read_keys: List(ServiceKey),
+  out_keys: List(ServiceKey),
+) -> Iterator {
+  iterator.from_fn(fn(ctx) {
+    let entries =
+      list.zip(read_keys, out_keys)
+      |> list.map(fn(pair) {
+        let observed = case context.dep_value(ctx, pair.0) {
+          Some(value) -> value
+          None -> val("__absent__")
+        }
+        #(pair.1, observed)
+      })
+    let assert Ok(built) = update.new(out_keys, dict.from_list(entries))
+    Some(Yield(built, Custom("read"), iterator.done()))
+  })
+}
+
+fn confine_bindings(
+  provides: List(ServiceKey),
+  entries: List(#(ServiceKey, ServiceValue)),
+) -> bindings.Bindings {
+  let assert Ok(built) = update.new(provides, dict.from_list(entries))
+  bindings.from_update(built)
+}
+
+fn confine_state(
+  provider_name: InstanceName,
+  consumer_name: InstanceName,
+  deps: List(ServiceKey),
+  provider_entries: List(#(ServiceKey, ServiceValue)),
+  effect: Iterator,
+) -> state.State {
+  let provider_provides = list.map(provider_entries, fn(entry) { entry.0 })
+  let out_keys = keys(confine_out_pool)
+  let omega =
+    dict.from_list(list.map(deps, fn(dep_key) { #(dep_key, provider_name) }))
+  let provider =
+    InstanceCtor(
+      deps: [],
+      provides: provider_provides,
+      effect: iterator.done(),
+      parent: Root,
+      bindings: confine_bindings(provider_provides, provider_entries),
+      retired: False,
+      outcome: None,
+      state: Active([], dict.new()),
+    )
+  let consumer =
+    InstanceCtor(
+      deps: deps,
+      provides: out_keys,
+      effect: effect,
+      parent: Root,
+      bindings: bindings.empty(out_keys),
+      retired: False,
+      outcome: None,
+      state: Active([], omega),
+    )
+  state.State(
+    instances: dict.from_list([
+      #(provider_name, provider),
+      #(consumer_name, consumer),
+    ]),
+    unowned: dict.new(),
+    next_generated: 0,
+  )
+}
+
+type ConfineStep {
+  ConfineNone
+  ConfineRaise(String)
+  ConfineYield(provides: List(ServiceKey), table: Table, undo: Undo)
+}
+
+fn confine_step(step: Option(Step)) -> ConfineStep {
+  case step {
+    None -> ConfineNone
+    Some(Yield(recorded_update, undo, _next)) ->
+      ConfineYield(
+        provides: update.provides(recorded_update),
+        table: update.table(recorded_update),
+        undo: undo,
+      )
+    Some(iterator.Raise(reason)) -> ConfineRaise(reason)
+  }
+}
+
+fn confine_probe(
+  s: state.State,
+  consumer_name: InstanceName,
+  omega: Resolution,
+  effect: Iterator,
+) -> #(ConfineStep, Table) {
+  let assert Ok(ctx) = derivation.context_for(s, consumer_name, omega)
+  let projection = context.dep_values(ctx)
+  let step =
+    confine_step(iterator.next(iterator.owned_by(effect, consumer_name), ctx))
+  #(step, projection)
+}
+
+fn describe_confine_input(input: ConfineInput) -> String {
+  "ConfineInput(dep_flags=["
+  <> string.join(list.map(input.dep_flags, bool_string), ",")
+  <> "],extra_flags=["
+  <> string.join(list.map(input.extra_flags, bool_string), ",")
+  <> "],dep_levels=["
+  <> string.join(list.map(input.dep_levels, int.to_string), ",")
+  <> "])"
+}
+
+fn confine_check_case(input: ConfineInput, seed: Int) -> Bool {
+  let scenario_text = describe_confine_input(input)
+  let dep_keys = confine_dep_keys(input.dep_flags, confine_dep_pool)
+  let dep_entries =
+    confine_dep_entries(
+      input.dep_flags,
+      confine_dep_pool,
+      input.dep_levels,
+      "v",
+    )
+  let extra_entries =
+    confine_extra_entries(input.extra_flags, confine_extra_pool, "extra_base")
+  let extra_alt_entries =
+    confine_extra_entries(input.extra_flags, confine_extra_pool, "extra_alt")
+  let changed_dep_entries =
+    confine_dep_entries(
+      input.dep_flags,
+      confine_dep_pool,
+      input.dep_levels,
+      "alt_v",
+    )
+  let out_keys = keys(confine_out_pool)
+  let all_dep_keys = keys(confine_dep_pool)
+  let effect = confine_effect(all_dep_keys, out_keys)
+  let provider_name = name("p")
+  let consumer_name = name("c")
+  let omega =
+    dict.from_list(
+      list.map(dep_keys, fn(dep_key) { #(dep_key, provider_name) }),
+    )
+
+  let base_state =
+    confine_state(
+      provider_name,
+      consumer_name,
+      dep_keys,
+      list.append(dep_entries, extra_entries),
+      effect,
+    )
+  let extra_variant_state =
+    confine_state(
+      provider_name,
+      consumer_name,
+      dep_keys,
+      list.append(dep_entries, extra_alt_entries),
+      effect,
+    )
+  let dep_variant_state =
+    confine_state(
+      provider_name,
+      consumer_name,
+      dep_keys,
+      list.append(changed_dep_entries, extra_entries),
+      effect,
+    )
+  let #(base_step, projection) =
+    confine_probe(base_state, consumer_name, omega, effect)
+  let #(extra_step, _) =
+    confine_probe(extra_variant_state, consumer_name, omega, effect)
+  let #(dep_step, _) =
+    confine_probe(dep_variant_state, consumer_name, omega, effect)
+
+  ensure(
+    base_step == extra_step,
+    prop_reads,
+    seed,
+    scenario_text,
+    [],
+    "iterator step changed when only non-dependency provider keys changed",
+  )
+  let has_deps = !list.is_empty(dep_keys)
+  let read_value = dict.size(projection) > 0
+  ensure(
+    has_deps == read_value,
+    prop_reads,
+    seed,
+    scenario_text,
+    [],
+    "projection presence disagrees with declared dependency set",
+  )
+  case has_deps {
+    True ->
+      ensure(
+        base_step != dep_step,
+        prop_reads,
+        seed,
+        scenario_text,
+        [],
+        "iterator step did not change when dependency values changed",
+      )
+    False ->
+      ensure(
+        base_step == dep_step,
+        prop_reads,
+        seed,
+        scenario_text,
+        [],
+        "empty dependency set must not observe provider changes",
+      )
+  }
+  read_value
+}
+
+pub fn prop_reads_confined_to_declared_deps_test() {
+  let gen =
+    qcheck.map2(
+      qcheck.fixed_length_list_from(qcheck.bool(), 4),
+      qcheck.map2(
+        qcheck.fixed_length_list_from(qcheck.bool(), 4),
+        qcheck.fixed_length_list_from(qcheck.bounded_int(0, 3), 4),
+        fn(extra_flags, dep_levels) { #(extra_flags, dep_levels) },
+      ),
+      fn(dep_flags, rest) {
+        ConfineInput(
+          dep_flags: dep_flags,
+          extra_flags: rest.0,
+          dep_levels: rest.1,
+        )
+      },
+    )
+  list.each([1, 42, 20_261_223], fn(seed) {
+    let config =
+      qcheck.default_config()
+      |> qcheck.with_seed(qcheck.seed(seed))
+      |> qcheck.with_test_count(300)
+    qcheck.run(config, gen, fn(input) {
+      let _ = confine_check_case(input, seed)
+      Nil
+    })
+    let #(cases, _seed_after) = qcheck.generate(gen, 300, qcheck.seed(seed))
+    let read_cases =
+      list.fold(cases, 0, fn(acc, input) {
+        case
+          confine_dep_keys(input.dep_flags, confine_dep_pool)
+          |> list.is_empty
+        {
+          False -> acc + 1
+          True -> acc
+        }
+      })
+    ensure(
+      read_cases > 0,
+      prop_reads,
+      seed,
+      "",
+      [],
+      "no generated case read a dependency value; read_cases=0",
+    )
+  })
 }

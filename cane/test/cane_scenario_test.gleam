@@ -3,6 +3,7 @@ import cane/action.{
 }
 import cane/bindings
 import cane/component.{type Component, Component as ComponentCtor}
+import cane/context
 import cane/derivation
 import cane/equiv
 import cane/event.{Insert, Remove, Retire}
@@ -12,7 +13,7 @@ import cane/instance.{
 }
 import cane/instance_name.{type InstanceName}
 import cane/invariant
-import cane/iterator.{Yield}
+import cane/iterator.{type Iterator, Yield}
 import cane/kernel_error
 import cane/service_key.{type ServiceKey}
 import cane/service_value.{type ServiceValue}
@@ -1807,4 +1808,312 @@ pub fn anonymous_names_test() {
     Ok(_) -> Nil
     Error(_) -> panic as "plain must be an accepted name"
   }
+}
+
+fn reading_iterator_for(read_key: ServiceKey, out_key: ServiceKey) -> Iterator {
+  let provides = [out_key]
+  iterator.from_fn(fn(ctx) {
+    let observed = case context.dep_value(ctx, read_key) {
+      Some(value) -> value
+      None -> val("absent")
+    }
+    let assert Ok(built) =
+      update.new(provides, dict.from_list([#(out_key, observed)]))
+    Some(Yield(built, Custom("read"), iterator.done()))
+  })
+}
+
+fn reading_consumer(
+  deps: List(ServiceKey),
+  out_key: ServiceKey,
+  read_key: ServiceKey,
+) -> Component {
+  ComponentCtor(
+    deps: deps,
+    provides: [out_key],
+    effect: reading_iterator_for(read_key, out_key),
+  )
+}
+
+pub fn dep_values_reads_through_committed_view_test() {
+  let dep_key = key("ns/k")
+  let out_key = key("ns/out")
+  let p_name = name("p")
+  let c_name = name("c")
+  let #(p_built, p_comp) =
+    build_component("p", [], ["ns/k"], [generator.Put("ns/k", "v1")])
+  assert p_built == p_name
+  let c_comp = reading_consumer([dep_key], out_key, dep_key)
+
+  let ctx0 = ctx_for(state.empty(), 8, 8)
+  let #(s1, a1, ctx1) =
+    step_checked(state.empty(), ByEvent(Insert(p_name, p_comp), Land), ctx0)
+  assert a1 == [ExposeService(key("ns/k"), p_name)]
+  let #(s2, a2, ctx2) =
+    step_checked(s1, ByEvent(Insert(c_name, c_comp), Land), ctx1)
+  assert a2 == [ExposeService(out_key, c_name)]
+  assert is_active(must_get_named(s2, c_name))
+  assert table_of_named(s2, c_name) == table([#("ns/out", "v1")])
+  let omega_c = active_resolution_named(s2, c_name)
+  assert omega_c == resolution([#("ns/k", "p")])
+
+  let #(s3, a3, ctx3) = step_checked(s2, ByRule(RRetire(p_name)), ctx2)
+  assert a3 == []
+  let #(s4, a4, ctx4) = step_checked(s3, ByRule(RLeave(p_name)), ctx3)
+  assert_no_reject(a4, "leave provider")
+  case must_get_named(s4, p_name).state {
+    Unloading(_, _) -> Nil
+    _ -> panic as "provider must be Unloading after L-Leave"
+  }
+  assert is_active(must_get_named(s4, c_name))
+  assert table_of_named(s4, p_name) == table([#("ns/k", "v1")])
+  assert active_resolution_named(s4, c_name) == omega_c
+  assert derivation.expected_resolution(s4, c_name) == Ok(None)
+
+  let assert Ok(ctx_after_leave) = derivation.context_for(s4, c_name, omega_c)
+  assert context.dep_values(ctx_after_leave) == table([#("ns/k", "v1")])
+  assert context.dep_value(ctx_after_leave, dep_key) == Some(val("v1"))
+  let c_effect = must_get_named(s4, c_name).effect
+  case iterator.next(c_effect, ctx_after_leave) {
+    Some(Yield(update, undo, _next)) -> {
+      assert update.table(update) == table([#("ns/out", "v1")])
+      assert undo == Custom("read")
+    }
+    _ -> panic as "consumer read step missing after provider L-Leave"
+  }
+
+  let #(s5, a5, ctx5) = step_checked(s4, ByRule(RLeave(c_name)), ctx4)
+  assert_no_reject(a5, "leave consumer")
+  assert is_unloading(must_get_named(s5, c_name))
+  let #(s6, a6, ctx6) = step_checked(s5, ByRule(RUnload(c_name)), ctx5)
+  assert_no_reject(a6, "unload consumer")
+  assert is_inactive(must_get_named(s6, c_name))
+  let #(s7, a7, _ctx7) = step_checked(s6, ByRule(RUnload(p_name)), ctx6)
+  assert_no_reject(a7, "unload provider")
+  assert is_inactive(must_get_named(s7, p_name))
+  assert table_of_named(s7, p_name) == dict.new()
+  let assert Ok(ctx_after_unload) = derivation.context_for(s7, c_name, omega_c)
+  assert context.dep_values(ctx_after_unload) == dict.new()
+  assert context.dep_value(ctx_after_unload, dep_key) == None
+}
+
+pub fn dep_values_restricted_to_declared_deps_test() {
+  let dep_key = key("ns/k")
+  let extra_key = key("ns/extra")
+  let out_key = key("ns/out")
+  let p_name = name("p")
+  let c_name = name("c")
+  let #(_, p_comp) =
+    build_component("p", [], ["ns/k", "ns/extra"], [
+      generator.Put("ns/k", "v1"),
+      generator.Put("ns/extra", "secret"),
+    ])
+  let c_comp = reading_consumer([dep_key], out_key, extra_key)
+  let ctx0 = ctx_for(state.empty(), 8, 8)
+  let #(s1, _, ctx1) =
+    step_checked(state.empty(), ByEvent(Insert(p_name, p_comp), Land), ctx0)
+  let #(s2, _, _ctx2) =
+    step_checked(s1, ByEvent(Insert(c_name, c_comp), Land), ctx1)
+  assert table_of_named(s2, p_name)
+    == table([#("ns/k", "v1"), #("ns/extra", "secret")])
+  let omega = active_resolution_named(s2, c_name)
+  let assert Ok(ctx) = derivation.context_for(s2, c_name, omega)
+  assert context.dep_values(ctx) == table([#("ns/k", "v1")])
+  assert context.dep_value(ctx, dep_key) == Some(val("v1"))
+  assert context.dep_value(ctx, extra_key) == None
+  assert context.dep_value(ctx, out_key) == None
+  let projection_keys = context.dep_values(ctx) |> dict.keys
+  assert projection_keys == [dep_key]
+  assert table_of_named(s2, c_name) == table([#("ns/out", "absent")])
+  let ghost_name = name("ghost")
+  case derivation.context_for(s2, ghost_name, omega) {
+    Error(state.UnknownInstance(found)) ->
+      ensure(found == ghost_name, "unexpected unknown instance name")
+    Ok(_) -> panic as "context_for must reject unknown instance name"
+  }
+}
+
+pub fn dep_values_absent_is_not_error_test() {
+  let dep_key = key("ns/k")
+  let c_name = name("c")
+  let omega = resolution([#("ns/k", "p")])
+  let provider_missing_key =
+    make_instance(
+      [],
+      ["ns/k"],
+      dict.new(),
+      Root,
+      False,
+      None,
+      Active([], dict.new()),
+    )
+  let consumer =
+    make_instance(
+      ["ns/k"],
+      ["ns/out"],
+      dict.new(),
+      Root,
+      False,
+      None,
+      Active([], omega),
+    )
+  let s = make_state([#("p", provider_missing_key), #("c", consumer)])
+  assert invariant.violations(s) == []
+  let before = equiv.state_view(s)
+
+  let assert Ok(ctx) = derivation.context_for(s, c_name, omega)
+  assert context.dep_values(ctx) == dict.new()
+  assert context.dep_value(ctx, dep_key) == None
+
+  let assert Ok(ctx_missing_omega) =
+    derivation.context_for(s, c_name, dict.new())
+  assert context.dep_values(ctx_missing_omega) == dict.new()
+  assert context.dep_value(ctx_missing_omega, dep_key) == None
+
+  let ghost_omega = resolution([#("ns/k", "ghost")])
+  let assert Ok(ctx_missing_provider) =
+    derivation.context_for(s, c_name, ghost_omega)
+  assert context.dep_values(ctx_missing_provider) == dict.new()
+  assert context.dep_value(ctx_missing_provider, dep_key) == None
+
+  assert equiv.state_view(s) == before
+}
+
+pub fn dep_values_tracks_inplace_overwrite_test() {
+  let dep_key = key("ns/k")
+  let out_key = key("ns/out")
+  let p_name = name("p")
+  let c_name = name("c")
+  let #(_, p_comp) =
+    build_component("p", [], ["ns/k"], [generator.Put("ns/k", "old")])
+  let c_comp = reading_consumer([dep_key], out_key, dep_key)
+  let ctx0 = ctx_for(state.empty(), 8, 8)
+  let #(s1, _, ctx1) =
+    step_checked(state.empty(), ByEvent(Insert(p_name, p_comp), Land), ctx0)
+  let #(s2, _, _ctx2) =
+    step_checked(s1, ByEvent(Insert(c_name, c_comp), Land), ctx1)
+  let omega = active_resolution_named(s2, c_name)
+  let assert Ok(ctx_before) = derivation.context_for(s2, c_name, omega)
+  assert context.dep_value(ctx_before, dep_key) == Some(val("old"))
+
+  let over =
+    overwrite_bindings(
+      s2,
+      p_name,
+      bindings_for(["ns/k"], table([#("ns/k", "new")])),
+    )
+  assert active_resolution_named(over, c_name) == omega
+  assert equiv.state_view(over) != equiv.state_view(s2)
+  let assert Ok(ctx_after) = derivation.context_for(over, c_name, omega)
+  assert context.dep_value(ctx_after, dep_key) == Some(val("new"))
+  let effect = must_get_named(over, c_name).effect
+  case iterator.next(effect, ctx_after) {
+    Some(Yield(update, _, _next)) ->
+      ensure(
+        update.table(update) == table([#("ns/out", "new")]),
+        "expected read step table after in-place overwrite",
+      )
+    _ -> panic as "expected read step after in-place overwrite"
+  }
+}
+
+pub fn dep_values_no_write_to_provider_test() {
+  let dep_key = key("ns/k")
+  let out_key = key("ns/out")
+  let p_name = name("p")
+  let c_name = name("c")
+  let c_comp = reading_consumer([dep_key], out_key, dep_key)
+  let #(_, p_comp) =
+    build_component("p", [], ["ns/k"], [generator.Put("ns/k", "v1")])
+
+  let hacked = table([#("ns/out", "x"), #("ns/k", "hacked")])
+  case update.new([out_key], hacked) {
+    Ok(_) -> panic as "update.new must reject a dependency key outside provides"
+    Error(update.UndeclaredKey(found)) ->
+      ensure(found == dep_key, "unexpected undeclared key")
+  }
+
+  let ctx0 = ctx_for(state.empty(), 8, 8)
+  let #(s1, _, ctx1) =
+    step_checked(state.empty(), ByEvent(Insert(p_name, p_comp), Land), ctx0)
+  let #(s2, _, ctx2) = step_checked(s1, ByRule(RInsert(c_name, c_comp)), ctx1)
+  assert is_inactive(must_get_named(s2, c_name))
+  let #(s3, a3, ctx3) = step_checked(s2, ByRule(RBegin(c_name)), ctx2)
+  assert a3 == []
+  case must_get_named(s3, c_name).state {
+    Reloading(_, accumulator, omega) -> {
+      assert accumulator == []
+      assert omega == resolution([#("ns/k", "p")])
+    }
+    _ -> panic as "consumer must be Reloading after L-Begin"
+  }
+
+  let assert Ok(bad_update) = update.new([out_key, dep_key], hacked)
+  let before = equiv.state_view(s3)
+  let #(s4, a4, _ctx4) =
+    step_checked(
+      s3,
+      ByRule(RAdvance(c_name, bad_update, Custom("attempt"), iterator.done())),
+      ctx3,
+    )
+  assert a4
+    == [
+      Reject(kernel_error.UndeclaredKey(
+        c_name,
+        update.UndeclaredKey(key: dep_key),
+      )),
+    ]
+  assert equiv.state_view(s4) == before
+  assert table_of_named(s4, c_name) == dict.new()
+  assert table_of_named(s4, p_name) == table([#("ns/k", "v1")])
+  assert derivation.is_settled(s1)
+}
+
+pub fn dep_values_equiv_probe_agreement_test() {
+  let dep_key = key("ns/k")
+  let out_key = key("ns/out")
+  let p_name = name("p")
+  let c_name = name("c")
+  let d_name = name("d")
+  let #(_, p_comp) =
+    build_component("p", [], ["ns/k"], [generator.Put("ns/k", "v1")])
+  let c_comp = reading_consumer([dep_key], out_key, dep_key)
+  let #(_, d_comp) = build_component("d", [], ["ns/d"], [])
+
+  let ctx0 = ctx_for(state.empty(), 8, 8)
+  let #(s1, _, ctx1) =
+    step_checked(state.empty(), ByEvent(Insert(p_name, p_comp), Land), ctx0)
+  let #(s2, _, ctx2) = step_checked(s1, ByRule(RInsert(c_name, c_comp)), ctx1)
+  let #(s3, _, ctx3) = step_checked(s2, ByRule(RBegin(c_name)), ctx2)
+  let omega = resolution([#("ns/k", "p")])
+  case must_get_named(s3, c_name).state {
+    Reloading(_, _, committed) ->
+      ensure(committed == omega, "unexpected committed resolution")
+    _ -> panic as "consumer must be Reloading with committed resolution"
+  }
+
+  let assert Ok(ctx) = derivation.context_for(s3, c_name, omega)
+  let effect = must_get_named(s3, c_name).effect
+  let expected = case iterator.next(effect, ctx) {
+    Some(Yield(update, undo, _next)) -> #(update.table(update), undo)
+    _ -> panic as "context_for probe must yield a read step"
+  }
+  let #(expected_table, expected_undo) = expected
+  assert expected_table == table([#("ns/out", "v1")])
+  assert expected_undo == Custom("read")
+
+  let #(s4, a4, _ctx4) =
+    step_checked(s3, ByEvent(Insert(d_name, d_comp), Land), ctx3)
+  assert_no_reject(a4, "insert unrelated component")
+  let c_after = must_get_named(s4, c_name)
+  assert is_active(c_after)
+  assert table_of_named(s4, c_name) == expected_table
+  case c_after.state {
+    Active(accumulator, _) ->
+      ensure(accumulator == [expected_undo], "unexpected consumer accumulator")
+    _ -> panic as "consumer must be Active after kernel probe"
+  }
+  assert is_active(must_get_named(s4, d_name))
+  let observed = model.state_obs(s4, iterator.next, 1)
+  assert observed.view == equiv.state_view(s4)
 }
