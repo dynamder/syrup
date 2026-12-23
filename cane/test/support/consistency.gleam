@@ -7,12 +7,12 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 
-pub type Violation {
-  ParentMissing(InstanceName, InstanceName)
-  ProvisionOverlap(InstanceName, InstanceName, ServiceKey)
-  CommittedNotTotal(InstanceName, ServiceKey)
-  CommittedTargetMissing(InstanceName, ServiceKey, InstanceName)
-  CommittedTargetInactive(InstanceName, ServiceKey, InstanceName)
+pub type Inconsistency {
+  MissingParent(InstanceName, InstanceName)
+  DuplicateProvider(InstanceName, InstanceName, ServiceKey)
+  IncompleteBindings(InstanceName, ServiceKey)
+  UnknownProvider(InstanceName, ServiceKey, InstanceName)
+  ProviderNotStarted(InstanceName, ServiceKey, InstanceName)
 }
 
 fn sorted_service_keys(keys: List(ServiceKey)) -> List(ServiceKey) {
@@ -28,7 +28,7 @@ fn contains_key(keys: List(ServiceKey), key: ServiceKey) -> Bool {
 fn parent_violations(
   env: Env,
   entries: List(#(InstanceName, Entry)),
-) -> List(Violation) {
+) -> List(Inconsistency) {
   list.filter_map(entries, fn(entry) {
     let name = entry.0
     case entry_data(entry.1).parent {
@@ -36,7 +36,7 @@ fn parent_violations(
       Child(parent) ->
         case env.has_name(env, parent) {
           True -> Error(Nil)
-          False -> Ok(ParentMissing(name, parent))
+          False -> Ok(MissingParent(name, parent))
         }
     }
   })
@@ -52,7 +52,7 @@ fn pairs(items: List(a)) -> List(#(a, a)) {
 
 fn overlap_violations(
   entries: List(#(InstanceName, Entry)),
-) -> List(Violation) {
+) -> List(Inconsistency) {
   pairs(entries)
   |> list.flat_map(fn(pair) {
     let left_name = pair.0.0
@@ -62,7 +62,7 @@ fn overlap_violations(
     left.provides
     |> list.filter(fn(key) { contains_key(right.provides, key) })
     |> sorted_service_keys
-    |> list.map(fn(key) { ProvisionOverlap(left_name, right_name, key) })
+    |> list.map(fn(key) { DuplicateProvider(left_name, right_name, key) })
   })
 }
 
@@ -71,10 +71,10 @@ fn target_missing(
   name: InstanceName,
   key: ServiceKey,
   target: InstanceName,
-) -> Result(Violation, Nil) {
+) -> Result(Inconsistency, Nil) {
   case env.has_name(env, target) {
     True -> Error(Nil)
-    False -> Ok(CommittedTargetMissing(name, key, target))
+    False -> Ok(UnknownProvider(name, key, target))
   }
 }
 
@@ -83,13 +83,13 @@ fn target_inactive(
   name: InstanceName,
   key: ServiceKey,
   target: InstanceName,
-) -> Result(Violation, Nil) {
+) -> Result(Inconsistency, Nil) {
   case env.has_name(env, target) {
     False -> Error(Nil)
     True ->
-      case query.is_installed(env, target) {
+      case is_installed(env, target) {
         True -> Error(Nil)
-        False -> Ok(CommittedTargetInactive(name, key, target))
+        False -> Ok(ProviderNotStarted(name, key, target))
       }
   }
 }
@@ -97,7 +97,7 @@ fn target_inactive(
 fn committed_violations(
   env: Env,
   entries: List(#(InstanceName, Entry)),
-) -> List(Violation) {
+) -> List(Inconsistency) {
   list.flat_map(entries, fn(entry) {
     let name = entry.0
     let data = entry_data(entry.1)
@@ -108,13 +108,13 @@ fn committed_violations(
           data.deps
           |> list.filter(fn(key) { !dict.has_key(providers, key) })
           |> sorted_service_keys
-          |> list.map(fn(key) { CommittedNotTotal(name, key) })
+          |> list.map(fn(key) { IncompleteBindings(name, key) })
         let extra =
           providers
           |> dict.keys
           |> list.filter(fn(key) { !contains_key(data.deps, key) })
           |> sorted_service_keys
-          |> list.map(fn(key) { CommittedNotTotal(name, key) })
+          |> list.map(fn(key) { IncompleteBindings(name, key) })
         let target_missing =
           providers
           |> dict.to_list
@@ -136,7 +136,13 @@ fn committed_violations(
   })
 }
 
-pub fn violations(env: Env) -> List(Violation) {
+fn is_installed(env: Env, name: InstanceName) -> Bool {
+  dict.has_key(env.loading, name)
+  || dict.has_key(env.active, name)
+  || dict.has_key(env.unloading, name)
+}
+
+pub fn inconsistencies(env: Env) -> List(Inconsistency) {
   let entries = env.all_entries(env)
   list.append(
     parent_violations(env, entries),

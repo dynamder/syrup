@@ -71,7 +71,7 @@ pub type IterationStep {
 
 /// 组件 effect 的迭代器。带 owner 校验上下文注入：
 /// `next` 只接受与 owner 同名的 Context。
-/// 常见坑：`Yield.next` 必须重新 `owned_by` 同一 owner，否则下一步 `next` 会 panic。
+/// 常见坑：`Yield.next` 必须重新 `owned_by` 同一 owner，否则下一步 `next` 返回 `ContextMismatch`。
 pub opaque type Iterator {
   Iterator(
     owner: Option(InstanceName),
@@ -96,12 +96,20 @@ pub fn owned_by(iterator: Iterator, owner: InstanceName) -> Iterator {
   }
 }
 
-/// 用上下文运行一步；未绑定 owner 或 owner 不匹配时 panic。
-pub fn next(iterator: Iterator, ctx: Context) -> Option(IterationStep) {
+/// 迭代器无法在给定上下文上继续时的原因。
+pub type IteratorError {
+  IteratorNotBound
+  ContextMismatch(expected: InstanceName, actual: InstanceName)
+}
+
+/// 用上下文运行一步；未绑定 owner 或 owner 不匹配时返回错误。
+pub fn next(
+  iterator: Iterator,
+  ctx: Context,
+) -> Result(Option(IterationStep), IteratorError) {
   case iterator {
     Iterator(Some(owner), next) -> run_next(owner, next, ctx)
-    Iterator(None, _) ->
-      panic as "effect.next: iterator has no owner bound; call owned_by first"
+    Iterator(None, _) -> Error(IteratorNotBound)
   }
 }
 
@@ -109,10 +117,10 @@ fn run_next(
   owner: InstanceName,
   next: fn(Context) -> Option(IterationStep),
   ctx: Context,
-) -> Option(IterationStep) {
+) -> Result(Option(IterationStep), IteratorError) {
   case owner == name(ctx) {
-    True -> next(ctx)
-    False -> panic as "effect.next: context name does not match iterator owner"
+    True -> Ok(next(ctx))
+    False -> Error(ContextMismatch(expected: owner, actual: name(ctx)))
   }
 }
 

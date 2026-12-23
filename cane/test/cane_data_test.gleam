@@ -61,7 +61,7 @@ pub fn iterator_owner_and_termination_test() {
       fixtures.empty_view(),
     )
   let done = effect.done() |> effect.owned_by(fixtures.name("a"))
-  assert effect.next(done, ctx) == None
+  assert effect.next(done, ctx) == Ok(None)
 }
 
 pub fn env_generated_name_test() {

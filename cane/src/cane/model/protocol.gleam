@@ -33,6 +33,8 @@ pub type Error {
   TargetUnchanged(InstanceName)
   Failed(InstanceName)
   ReliedOn(InstanceName)
+  IteratorNotBound(InstanceName)
+  IteratorContextMismatch(InstanceName, InstanceName)
 }
 
 /// 内核对外发出的动作；Reject 携带拒绝原因。

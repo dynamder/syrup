@@ -224,9 +224,3 @@ pub fn context_for(
     }
   }
 }
-
-pub fn is_installed(env: Env, name: InstanceName) -> Bool {
-  dict.has_key(env.loading, name)
-  || dict.has_key(env.active, name)
-  || dict.has_key(env.unloading, name)
-}

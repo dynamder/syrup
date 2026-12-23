@@ -1,6 +1,5 @@
 import cane/kernel/env
 import cane/kernel/instance
-import cane/kernel/invariant
 import cane/kernel/step
 import cane/model/changes
 import cane/model/effect
@@ -76,9 +75,6 @@ pub type Error =
 
 pub type Action =
   protocol.Action
-
-pub type Violation =
-  invariant.Violation
 
 pub type InterruptBranch =
   step.InterruptBranch

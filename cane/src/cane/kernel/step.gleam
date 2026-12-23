@@ -4,7 +4,10 @@ import cane/kernel/instance.{
 }
 import cane/kernel/operations
 import cane/kernel/query
-import cane/model/effect.{Instantiate, Raise, Yield}
+import cane/model/effect.{
+  type IteratorError, ContextMismatch, Instantiate, IteratorNotBound, Raise,
+  Yield,
+}
 import cane/model/identity.{type InstanceName, name_to_string}
 import cane/model/protocol.{
   type Error, type Event, Insert, InsertAnonymous, InsertChild, Remove, Retire,
@@ -19,6 +22,14 @@ import gleam/string
 pub type InterruptBranch {
   Land
   Abort
+}
+
+fn iterator_error(name: InstanceName, error: IteratorError) -> Error {
+  case error {
+    IteratorNotBound -> protocol.IteratorNotBound(name)
+    ContextMismatch(expected, actual) ->
+      protocol.IteratorContextMismatch(expected, actual)
+  }
 }
 
 fn sorted_names(table: Dict(InstanceName, a)) -> List(InstanceName) {
@@ -127,7 +138,11 @@ fn probe_equal_target(
   required: values.Providers,
 ) -> Result(#(Env, List(protocol.Action)), Error) {
   use ctx <- result.try(query.context_for(env, name, required))
-  case effect.next(remaining, ctx) {
+  use next_step <- result.try(
+    effect.next(remaining, ctx)
+    |> result.map_error(fn(error) { iterator_error(name, error) }),
+  )
+  case next_step {
     None -> operations.complete_loading(env, name, instance)
     Some(Yield(delta, undo, next)) -> {
       use next_env <- result.try(operations.apply_step(
@@ -177,7 +192,11 @@ fn probe_interrupted_target(
     }
     Land -> {
       use ctx <- result.try(query.context_for(env, name, required))
-      case effect.next(remaining, ctx) {
+      use next_step <- result.try(
+        effect.next(remaining, ctx)
+        |> result.map_error(fn(error) { iterator_error(name, error) }),
+      )
+      case next_step {
         None -> {
           use next_env <- result.try(operations.interrupt_loading(
             env,

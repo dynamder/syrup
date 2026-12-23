@@ -3,7 +3,6 @@ import cane/kernel/instance.{
   type Instance, type Loading, Child, active_parts, loading_parts,
   unloading_parts,
 }
-import cane/kernel/invariant
 import cane/kernel/operations
 import cane/kernel/query
 import cane/kernel/step
@@ -15,6 +14,7 @@ import cane/model/values
 import gleam/dict
 import gleam/list
 import gleam/option.{None, Some}
+import support/consistency
 import support/fixtures
 
 fn insert(
@@ -137,7 +137,7 @@ pub fn dependency_graph_loads_in_order_test() {
     )
     == Ok(fixtures.name("C"))
   assert query.is_settled(env_state)
-  assert invariant.violations(env_state) == []
+  assert consistency.inconsistencies(env_state) == []
 }
 
 pub fn retire_provider_unloads_consumers_first_test() {
@@ -151,7 +151,7 @@ pub fn retire_provider_unloads_consumers_first_test() {
   assert dict.has_key(env_state.inactive, fixtures.name("D"))
   assert dict.is_empty(values.view_to_raw(query.visible_services(env_state)))
   assert query.is_settled(env_state)
-  assert invariant.violations(env_state) == []
+  assert consistency.inconsistencies(env_state) == []
   let assert Ok(d) = dict.get(env_state.inactive, fixtures.name("D"))
   assert d.data.retired
   let assert Ok(a) = dict.get(env_state.inactive, fixtures.name("A"))
@@ -208,7 +208,7 @@ pub fn insert_child_records_parent_test() {
       child,
     )
     == Error(protocol.UnknownInstance(fixtures.name("missing")))
-  assert invariant.violations(env_state) == []
+  assert consistency.inconsistencies(env_state) == []
 }
 
 fn loading_consumer_with_changed_target() -> #(env.Env, Instance(Loading)) {
@@ -251,7 +251,8 @@ pub fn interrupt_loading_land_keeps_step_for_rollback_test() {
   let #(remaining, _, required) = loading_parts(b_loading)
   let assert Ok(ctx) =
     query.context_for(env_state, fixtures.name("B"), required)
-  let assert Some(effect.Yield(delta, undo, _)) = effect.next(remaining, ctx)
+  let assert Ok(Some(effect.Yield(delta, undo, _))) =
+    effect.next(remaining, ctx)
   let assert Ok(env_state) =
     operations.interrupt_loading(
       env_state,
@@ -285,9 +286,9 @@ pub fn invariant_detects_provider_overlap_test() {
     env.empty()
     |> env.put_inactive(fixtures.name("first"), first)
     |> env.put_inactive(fixtures.name("second"), second)
-  assert list.any(invariant.violations(env_state), fn(violation) {
+  assert list.any(consistency.inconsistencies(env_state), fn(violation) {
     case violation {
-      invariant.ProvisionOverlap(_, _, key) -> key == fixtures.key("ns/x")
+      consistency.DuplicateProvider(_, _, key) -> key == fixtures.key("ns/x")
       _ -> False
     }
   })
@@ -321,13 +322,13 @@ pub fn dependency_value_write_and_undo_test() {
     query.context_for(env_state, fixtures.name("C"), required)
   assert effect.dep_value(ctx, fixtures.key("ns/d"))
     == Some(fixtures.value("d1"))
-  assert invariant.violations(env_state) == []
+  assert consistency.inconsistencies(env_state) == []
   let #(env_state, _) =
     step.step(env_state, protocol.Retire(fixtures.name("C")), 80)
   assert dict.has_key(env_state.inactive, fixtures.name("C"))
   assert values.view_to_raw(query.visible_services(env_state))
     == fixtures.table([#("ns/d", "d0")])
-  assert invariant.violations(env_state) == []
+  assert consistency.inconsistencies(env_state) == []
 }
 
 pub fn dependency_reads_follow_previous_writes_test() {
@@ -360,7 +361,7 @@ pub fn dependency_reads_follow_previous_writes_test() {
   assert dict.has_key(env_state.active, fixtures.name("C"))
   assert values.view_to_raw(query.visible_services(env_state))
     == fixtures.table([#("ns/d", "d1"), #("ns/c", "c1")])
-  assert invariant.violations(env_state) == []
+  assert consistency.inconsistencies(env_state) == []
 }
 
 pub fn instantiate_child_and_retire_cascade_test() {
@@ -397,14 +398,14 @@ pub fn instantiate_child_and_retire_cascade_test() {
       #("ns/p", "$0"),
       #("ns/child", "child-value"),
     ])
-  assert invariant.violations(env_state) == []
+  assert consistency.inconsistencies(env_state) == []
   let #(env_state, _) =
     step.step(env_state, protocol.Retire(fixtures.name("P")), 120)
   assert dict.has_key(env_state.inactive, fixtures.name("P"))
   let assert Ok(child_after) = dict.get(env_state.inactive, child_named)
   assert child_after.data.retired
   assert dict.is_empty(values.view_to_raw(query.visible_services(env_state)))
-  assert invariant.violations(env_state) == []
+  assert consistency.inconsistencies(env_state) == []
   assert operations.remove(env_state, fixtures.name("P"))
     == Error(protocol.RemovingWithChildren(fixtures.name("P")))
   let assert Ok(env_state) = operations.remove(env_state, child_named)
