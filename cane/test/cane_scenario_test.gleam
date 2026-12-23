@@ -292,10 +292,9 @@ pub fn interrupt_loading_abort_keeps_state_test() {
 
 pub fn interrupt_loading_land_keeps_step_for_rollback_test() {
   let #(env_state, b_loading) = loading_consumer_with_changed_target()
-  let #(remaining, _, required) = loading_parts(b_loading)
-  let assert Ok(ctx) = query.context_for(env_state, fixtures.id("B"), required)
+  let #(remaining, _, _) = loading_parts(b_loading)
   let assert Ok(Some(effect.Yield(delta, undo, _))) =
-    effect.next(remaining, ctx)
+    effect.next(remaining, fixtures.id("B"))
   let assert Ok(env_state) =
     operations.interrupt_loading(
       env_state,
@@ -368,10 +367,8 @@ pub fn dependency_value_write_and_undo_test() {
         #("ns/c", "c1"),
       ]),
     )
-  let required = active_providers(env_state, "C")
-  let assert Ok(ctx) = query.context_for(env_state, fixtures.id("C"), required)
-  let assert Some(dep) = effect.dep_entry(ctx, fixtures.key("ns/d"))
-  assert fixtures.read(dep) == fixtures.value("d1")
+  assert query.read(env_state, fixtures.id("C"), fixtures.key("ns/d"), [])
+    == Ok(fixtures.value("d1"))
   assert consistency.inconsistencies(env_state) == []
   let #(env_state, _) =
     step.step(env_state, protocol.Retire(fixtures.id("C")), 80)
@@ -397,21 +394,19 @@ pub fn dependency_reads_follow_previous_writes_test() {
   let first =
     changes.delta(service_table, [#(fixtures.key("ns/d"), fixtures.entry("d1"))])
   let iter =
-    effect.from_fn(fn(_ctx) {
+    effect.from_fn(fn() {
       Some(effect.Yield(
         first,
         changes.Withdraw(fixtures.key("ns/c")),
-        effect.from_fn(fn(ctx) {
-          let assert Some(found) = effect.dep_entry(ctx, fixtures.key("ns/d"))
-          assert fixtures.read(found) == fixtures.value("d1")
-          None
-        }),
+        effect.from_fn(fn() { None }),
       ))
     })
   let consumer =
     fixtures.component_with_effect([fixtures.key("ns/d")], provides, iter)
   let #(env_state, _) = insert(env_state, "C", consumer)
   assert env.has_instance(env_state, fixtures.id("C"))
+  assert query.read(env_state, fixtures.id("C"), fixtures.key("ns/d"), [])
+    == Ok(fixtures.value("d1"))
   assert fixtures.read_table(query.visible_services(
       env_state,
       fixtures.global(),
@@ -430,10 +425,10 @@ pub fn instantiate_child_and_retire_cascade_test() {
     fixtures.simple_component([], fixtures.key("ns/child"), "child-value")
   let parent_provides = [fixtures.key("ns/p")]
   let parent_iter =
-    effect.from_fn(fn(_ctx) {
+    effect.from_fn(fn() {
       Some(
         effect.Instantiate(child, fn(child_id) {
-          effect.from_fn(fn(_ctx) {
+          effect.from_fn(fn() {
             let raw =
               identity.id_name(child_id)
               |> identity.name_to_string
@@ -496,7 +491,7 @@ fn loading_instantiation_with_changed_target() -> #(
   let child =
     fixtures.simple_component([], fixtures.key("ns/child"), "child-value")
   let parent_iter =
-    effect.from_fn(fn(_ctx) {
+    effect.from_fn(fn() {
       Some(effect.Instantiate(child, fn(_id) { effect.done() }))
     })
   let parent =

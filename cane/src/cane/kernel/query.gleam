@@ -6,16 +6,20 @@ import cane/kernel/instance.{
   type Active, type Inactive, type Instance, type InstanceData, active_parts,
   loading_parts, unloading_parts,
 }
-import cane/model/effect.{type Context}
 import cane/model/identity.{
   type InstanceId, type Namespace, type ServiceKey, id_namespace, instance_id,
   name_to_string,
 }
-import cane/model/protocol.{type Error, UnknownInstance}
+import cane/model/protocol.{
+  type Error, type ReadError, InactiveAccess, MissingInstance, UndeclaredAccess,
+  UnknownInstance,
+}
 import cane/model/values.{
-  type Providers, type RawServiceTable, type ServiceEntry,
+  type Providers, type RawServiceTable, type ServiceEntry, type Value,
+  contains_key,
 }
 import gleam/dict
+import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -222,34 +226,29 @@ fn dep_entry(
   }
 }
 
-pub fn dep_entries(
-  env: Env,
-  deps: List(ServiceKey),
-  providers: Providers,
-) -> RawServiceTable {
-  list.fold(deps, dict.new(), fn(entries_by_key, key) {
-    case dep_entry(env, key, providers) {
-      Ok(entry) -> dict.insert(entries_by_key, key, entry)
-      Error(Nil) -> entries_by_key
-    }
-  })
-}
-
-pub fn context_for(
+/// 按实例当前 episode 绑定的提供者视图路由依赖键，并把 metadata 原样交给条目。
+pub fn read(
   env: Env,
   id: InstanceId,
-  providers: Providers,
-) -> Result(Context, Error) {
+  key: ServiceKey,
+  metadata: List(Dynamic),
+) -> Result(Value, ReadError) {
   case env.find(env, id) {
-    None -> Error(UnknownInstance(id))
+    None -> Error(MissingInstance(id))
     Some(entry) -> {
       let data = entry_data(entry)
-      Ok(effect.new(
-        id,
-        values.to_raw(data.service_table),
-        providers,
-        dep_entries(env, data.deps, providers),
-      ))
+      case contains_key(data.deps, key) {
+        False -> Error(UndeclaredAccess(id, key))
+        True ->
+          case entry_providers(entry) {
+            None -> Error(InactiveAccess(id, key))
+            Some(providers) ->
+              case dep_entry(env, key, providers) {
+                Ok(service_entry) -> Ok(service_entry(metadata))
+                Error(Nil) -> Error(InactiveAccess(id, key))
+              }
+          }
+      }
     }
   }
 }

@@ -1,10 +1,12 @@
 import cane/kernel/env
 import cane/kernel/query
 import cane/kernel/step
+import cane/model/changes
 import cane/model/effect
-import cane/model/protocol.{Insert, UnknownInstance}
+import cane/model/identity
+import cane/model/protocol
 import cane/model/values
-import gleam/dict
+import gleam/dynamic
 import gleam/option.{None, Some}
 import support/fixtures
 
@@ -12,7 +14,7 @@ fn active_pair() -> env.Env {
   let #(env_state, _) =
     step.step(
       env.empty(),
-      Insert(
+      protocol.Insert(
         fixtures.id("provider"),
         fixtures.simple_component([], fixtures.key("ns/d"), "d-value"),
       ),
@@ -21,7 +23,7 @@ fn active_pair() -> env.Env {
   let #(env_state, _) =
     step.step(
       env_state,
-      Insert(
+      protocol.Insert(
         fixtures.id("consumer"),
         fixtures.simple_component(
           [fixtures.key("ns/d")],
@@ -32,6 +34,15 @@ fn active_pair() -> env.Env {
       30,
     )
   env_state
+}
+
+fn insert_with_id(
+  env_state: env.Env,
+  id: identity.InstanceId,
+  component: effect.Component,
+) -> env.Env {
+  let #(next, _) = step.step(env_state, protocol.Insert(id, component), 80)
+  next
 }
 
 fn required_for(env_state: env.Env, name: String) -> values.Providers {
@@ -73,7 +84,7 @@ pub fn visible_services_and_providers_test() {
     )
     == Ok(fixtures.id("provider"))
   assert query.required_providers(env_state, fixtures.id("missing"))
-    == Error(UnknownInstance(fixtures.id("missing")))
+    == Error(protocol.UnknownInstance(fixtures.id("missing")))
 }
 
 pub fn dependents_and_settled_test() {
@@ -84,7 +95,7 @@ pub fn dependents_and_settled_test() {
   let #(pending, _) =
     step.step(
       env_state,
-      Insert(
+      protocol.Insert(
         fixtures.id("pending"),
         fixtures.simple_component(
           [fixtures.key("ns/missing")],
@@ -100,16 +111,121 @@ pub fn dependents_and_settled_test() {
     == fixtures.read_table(query.visible_services(env_state, fixtures.global()))
 }
 
-pub fn context_reads_dependency_values_test() {
+pub fn read_passes_metadata_to_entry_test() {
+  let shared = fixtures.key("ns/echo")
+  let echo_entry: values.ServiceEntry = fn(metadata) { dynamic.list(metadata) }
+  let assert Ok(table) =
+    values.verify([shared], fixtures.entry_table([#("ns/echo", echo_entry)]))
+  let provider_iter =
+    effect.from_fn(fn() {
+      Some(effect.Yield(
+        changes.table_only(table),
+        changes.Withdraw(shared),
+        effect.done(),
+      ))
+    })
+  let provider = fixtures.component_with_effect([], [shared], provider_iter)
+  let env_state =
+    env.empty()
+    |> insert_with_id(fixtures.id("provider"), provider)
+    |> insert_with_id(
+      fixtures.id("consumer"),
+      fixtures.simple_component(
+        [shared],
+        fixtures.key("ns/consumer"),
+        "consumer-value",
+      ),
+    )
+  let metadata = [
+    dynamic.int(1),
+    dynamic.string("tag"),
+    dynamic.list([dynamic.bool(True)]),
+  ]
+  assert query.read(env_state, fixtures.id("consumer"), shared, metadata)
+    == Ok(dynamic.list(metadata))
+  let other_metadata = [dynamic.string("other")]
+  assert query.read(env_state, fixtures.id("consumer"), shared, other_metadata)
+    == Ok(dynamic.list(other_metadata))
+  assert query.read(env_state, fixtures.id("consumer"), shared, [])
+    == Ok(dynamic.list([]))
+  assert query.is_settled(env_state)
+}
+
+pub fn read_undeclared_dependency_is_rejected_test() {
   let env_state = active_pair()
-  let required = required_for(env_state, "consumer")
-  let assert Ok(ctx) =
-    query.context_for(env_state, fixtures.id("consumer"), required)
-  assert effect.id(ctx) == fixtures.id("consumer")
-  assert fixtures.read_table(effect.service_table(ctx))
-    == fixtures.read_table(fixtures.table([#("ns/c", "c-value")]))
-  let assert Some(dep) = effect.dep_entry(ctx, fixtures.key("ns/d"))
-  assert fixtures.read(dep) == fixtures.value("d-value")
-  assert effect.dep_entry(ctx, fixtures.key("ns/c")) == None
-  assert dict.size(effect.dep_entries(ctx)) == 1
+  let undeclared = fixtures.key("ns/undeclared")
+  assert query.read(env_state, fixtures.id("consumer"), undeclared, [])
+    == Error(protocol.UndeclaredAccess(fixtures.id("consumer"), undeclared))
+  assert query.read(env_state, fixtures.id("missing"), fixtures.key("ns/d"), [])
+    == Error(protocol.MissingInstance(fixtures.id("missing")))
+}
+
+pub fn read_declared_but_unavailable_dependency_is_rejected_test() {
+  let declared = fixtures.key("ns/d")
+  let #(env_state, _) =
+    step.step(
+      env.empty(),
+      protocol.Insert(
+        fixtures.id("pending"),
+        fixtures.simple_component([declared], fixtures.key("ns/p"), "p-value"),
+      ),
+      30,
+    )
+  assert query.read(env_state, fixtures.id("pending"), declared, [])
+    == Error(protocol.InactiveAccess(fixtures.id("pending"), declared))
+  let provider_absent =
+    env.remove_active(active_pair(), fixtures.id("provider"))
+  assert query.read(provider_absent, fixtures.id("consumer"), declared, [])
+    == Error(protocol.InactiveAccess(fixtures.id("consumer"), declared))
+}
+
+pub fn read_routes_to_requesters_realm_test() {
+  let shared = fixtures.key("ns/shared")
+  let alpha_consumer = fixtures.id_in("alpha", "consumer")
+  let beta_consumer = fixtures.id_in("beta", "consumer")
+  let env_state =
+    env.empty()
+    |> insert_with_id(
+      fixtures.id("global-provider"),
+      fixtures.simple_component([], shared, "global-value"),
+    )
+    |> insert_with_id(
+      fixtures.id_in("alpha", "provider"),
+      fixtures.simple_component([], shared, "alpha-value"),
+    )
+    |> insert_with_id(
+      fixtures.id_in("beta", "provider"),
+      fixtures.simple_component([], shared, "beta-value"),
+    )
+    |> insert_with_id(
+      fixtures.id("global-consumer"),
+      fixtures.simple_component(
+        [shared],
+        fixtures.key("ns/global-consumer"),
+        "global-consumer-value",
+      ),
+    )
+    |> insert_with_id(
+      alpha_consumer,
+      fixtures.simple_component(
+        [shared],
+        fixtures.key("ns/alpha-consumer"),
+        "alpha-consumer-value",
+      ),
+    )
+    |> insert_with_id(
+      beta_consumer,
+      fixtures.simple_component(
+        [shared],
+        fixtures.key("ns/beta-consumer"),
+        "beta-consumer-value",
+      ),
+    )
+  assert query.read(env_state, fixtures.id("global-consumer"), shared, [])
+    == Ok(fixtures.value("global-value"))
+  assert query.read(env_state, alpha_consumer, shared, [])
+    == Ok(fixtures.value("alpha-value"))
+  assert query.read(env_state, beta_consumer, shared, [])
+    == Ok(fixtures.value("beta-value"))
+  assert query.is_settled(env_state)
 }

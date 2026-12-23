@@ -52,8 +52,11 @@ pub type IterationDelta =
 pub type UndeclaredKey =
   values.UndeclaredKey
 
-pub type Context =
-  effect.Context
+pub type EntryChange =
+  values.EntryChange
+
+pub type ReadError =
+  protocol.ReadError
 
 pub type IterationStep =
   effect.IterationStep

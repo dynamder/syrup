@@ -25,7 +25,9 @@ pub type Error {
   UndeclaredKey(InstanceId, values.UndeclaredKey)
   UndeclaredUndoKey(InstanceId, ServiceKey)
   UndeclaredDependencyKey(InstanceId, ServiceKey)
+  DependencyKeyRemoval(InstanceId, ServiceKey)
   UnboundDependency(InstanceId, ServiceKey)
+  ProviderViewNotBound(InstanceId)
   InvalidUndo(InstanceId)
   SelfDependency(InstanceId, ServiceKey)
   DependencyCycle(InstanceId, ServiceKey)
@@ -36,7 +38,14 @@ pub type Error {
   Failed(InstanceId)
   ReliedOn(InstanceId)
   IteratorNotBound(InstanceId)
-  IteratorContextMismatch(InstanceId, InstanceId)
+  IteratorOwnerMismatch(InstanceId, InstanceId)
+}
+
+/// 读请求越出实例当前可读范围的原因。
+pub type ReadError {
+  MissingInstance(InstanceId)
+  UndeclaredAccess(InstanceId, ServiceKey)
+  InactiveAccess(InstanceId, ServiceKey)
 }
 
 /// 内核对外发出的动作；Reject 携带拒绝原因。

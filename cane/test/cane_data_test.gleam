@@ -59,15 +59,15 @@ pub fn service_table_validation_test() {
 }
 
 pub fn iterator_owner_and_termination_test() {
-  let ctx =
-    effect.new(
-      fixtures.id("a"),
-      fixtures.empty_table(),
-      values.empty_providers(),
-      fixtures.empty_table(),
-    )
   let done = effect.done() |> effect.owned_by(fixtures.id("a"))
-  assert effect.next(done, ctx) == Ok(None)
+  assert effect.next(done, fixtures.id("a")) == Ok(None)
+  assert effect.next(effect.done(), fixtures.id("a"))
+    == Error(effect.IteratorNotBound)
+  assert effect.next(done, fixtures.id("b"))
+    == Error(effect.OwnerMismatch(
+      expected: fixtures.id("a"),
+      actual: fixtures.id("b"),
+    ))
 }
 
 pub fn env_generated_name_test() {

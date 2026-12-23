@@ -17,6 +17,12 @@ pub type ServiceEntry =
 pub type RawServiceTable =
   Dict(ServiceKey, ServiceEntry)
 
+/// 按键写入：写入条目（新增或改值），或删除键。
+pub type EntryChange {
+  SetEntry(key: ServiceKey, entry: ServiceEntry)
+  DeleteEntry(key: ServiceKey)
+}
+
 /// 表的键越出实例声明的 provides。
 pub type UndeclaredKey {
   UndeclaredKey(key: ServiceKey)
@@ -28,7 +34,8 @@ pub opaque type ServiceTable {
   ServiceTable(table: RawServiceTable)
 }
 
-fn contains_key(keys: List(ServiceKey), key: ServiceKey) -> Bool {
+/// 列表是否包含指定服务键。
+pub fn contains_key(keys: List(ServiceKey), key: ServiceKey) -> Bool {
   list.any(keys, fn(candidate) { candidate == key })
 }
 

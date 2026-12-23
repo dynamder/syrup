@@ -48,10 +48,18 @@ pub fn read(entry: values.ServiceEntry) -> values.Value {
   entry([])
 }
 
-pub fn table(entries: List(#(String, String))) -> values.RawServiceTable {
+pub fn entry_table(
+  entries: List(#(String, values.ServiceEntry)),
+) -> values.RawServiceTable {
   list.fold(entries, dict.new(), fn(acc, pair) {
-    dict.insert(acc, key(pair.0), entry(pair.1))
+    dict.insert(acc, key(pair.0), pair.1)
   })
+}
+
+pub fn table(entries: List(#(String, String))) -> values.RawServiceTable {
+  entries
+  |> list.map(fn(pair) { #(pair.0, entry(pair.1)) })
+  |> entry_table
 }
 
 pub fn read_table(
@@ -86,7 +94,7 @@ pub fn make_effect(
     [] -> effect.done()
     [head, ..rest] -> {
       let service_table = verified_table(provides, head.0)
-      effect.from_fn(fn(_ctx) {
+      effect.from_fn(fn() {
         Some(Yield(
           table_only(service_table),
           head.1,
@@ -124,7 +132,7 @@ pub fn make_delta_effect(
     [head, ..rest] -> {
       let service_table = verified_table(provides, head.0)
       let step = delta(service_table, head.1)
-      effect.from_fn(fn(_ctx) {
+      effect.from_fn(fn() {
         Some(Yield(step, head.2, make_delta_effect(provides, rest)))
       })
     }
@@ -190,6 +198,6 @@ pub fn failing_component(
   ComponentCtor(
     deps: deps,
     provides: provides,
-    effect: effect.from_fn(fn(_ctx) { Some(Raise(reason)) }),
+    effect: effect.from_fn(fn() { Some(Raise(reason)) }),
   )
 }

@@ -4,6 +4,7 @@ import cane/kernel/query
 import cane/model/identity.{
   type InstanceId, type ServiceKey, id_namespace, key_to_string,
 }
+import cane/model/values.{contains_key}
 import gleam/dict
 import gleam/list
 import gleam/option.{None, Some}
@@ -21,10 +22,6 @@ fn sorted_service_keys(keys: List(ServiceKey)) -> List(ServiceKey) {
   list.sort(keys, fn(left, right) {
     string.compare(key_to_string(left), key_to_string(right))
   })
-}
-
-fn contains_key(keys: List(ServiceKey), key: ServiceKey) -> Bool {
-  list.any(keys, fn(candidate) { candidate == key })
 }
 
 fn parent_violations(

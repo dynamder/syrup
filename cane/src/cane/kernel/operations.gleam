@@ -22,9 +22,9 @@ import cane/model/identity.{
 }
 import cane/model/protocol.{type Error}
 import cane/model/values.{
-  type Providers, type RawServiceTable, type ServiceEntry, type ServiceTable,
-  UndeclaredKey, get_provider, same_providers, set_entry, sorted_keys, to_raw,
-  verify,
+  type EntryChange, type Providers, type RawServiceTable, type ServiceTable,
+  DeleteEntry, SetEntry, UndeclaredKey, contains_key, get_provider,
+  same_providers, set_entry, sorted_keys, to_raw, verify,
 }
 import gleam/dict
 import gleam/list
@@ -36,10 +36,6 @@ fn sorted_service_keys(keys: List(ServiceKey)) -> List(ServiceKey) {
   list.sort(keys, fn(left, right) {
     string.compare(key_to_string(left), key_to_string(right))
   })
-}
-
-fn contains_key(keys: List(ServiceKey), key: ServiceKey) -> Bool {
-  list.any(keys, fn(candidate) { candidate == key })
 }
 
 fn first_duplicate(keys: List(ServiceKey)) -> Option(ServiceKey) {
@@ -223,67 +219,138 @@ fn resolve_provider(
   }
 }
 
-fn validate_dependency_writes(
+fn validate_dependency_change(
   env: Env,
   id: InstanceId,
   deps: List(ServiceKey),
   providers: Providers,
-  writes: List(#(ServiceKey, ServiceEntry)),
+  change: EntryChange,
 ) -> Result(Nil, Error) {
-  list.try_fold(writes, Nil, fn(_, write) {
-    let #(key, _) = write
-    use _ <- result.try(validate_dependency_key(key, deps, id))
-    use #(_, entry) <- result.try(resolve_provider(env, id, providers, key))
-    let table = to_raw(env.entry_data(entry).service_table)
-    case dict.has_key(table, key) {
-      True -> Ok(Nil)
-      False -> Error(protocol.UnboundDependency(id, key))
+  case change {
+    DeleteEntry(key) -> {
+      use _ <- result.try(validate_dependency_key(key, deps, id))
+      Error(protocol.DependencyKeyRemoval(id, key))
     }
+    SetEntry(key, _) -> {
+      use _ <- result.try(validate_dependency_key(key, deps, id))
+      use #(_, entry) <- result.try(resolve_provider(env, id, providers, key))
+      let table = to_raw(env.entry_data(entry).service_table)
+      case dict.has_key(table, key) {
+        True -> Ok(Nil)
+        False -> Error(protocol.UnboundDependency(id, key))
+      }
+    }
+  }
+}
+
+fn validate_dependency_changes(
+  env: Env,
+  id: InstanceId,
+  deps: List(ServiceKey),
+  providers: Providers,
+  changes: List(EntryChange),
+) -> Result(Nil, Error) {
+  list.try_fold(changes, Nil, fn(_, change) {
+    validate_dependency_change(env, id, deps, providers, change)
   })
 }
 
-fn apply_dependency_writes(
+fn apply_dependency_change(
   env: Env,
   id: InstanceId,
   providers: Providers,
-  writes: List(#(ServiceKey, ServiceEntry)),
+  accumulated: List(Undo),
+  change: EntryChange,
 ) -> Result(#(Env, List(Undo)), Error) {
-  list.try_fold(writes, #(env, []), fn(state, write) {
-    let #(current, undos) = state
-    let #(key, entry) = write
-    use #(provider_id, provider_entry) <- result.try(resolve_provider(
-      current,
-      id,
-      providers,
-      key,
-    ))
-    let provider_data = env.entry_data(provider_entry)
-    let current_table = to_raw(provider_data.service_table)
-    use old_entry <- result.try(case dict.get(current_table, key) {
-      Ok(old) -> Ok(old)
-      Error(Nil) -> Error(protocol.UnboundDependency(id, key))
-    })
-    use updated <- result.try(
-      case
-        set_entry(
-          provider_data.provides,
-          provider_data.service_table,
-          key,
-          entry,
-        )
-      {
-        Ok(table) -> Ok(table)
-        Error(_) -> Error(protocol.UnboundDependency(id, key))
-      },
-    )
-    use next_env <- result.try(
-      case env.set_service_table(current, provider_id, updated) {
-        Ok(next) -> Ok(next)
+  case change {
+    DeleteEntry(key) -> Error(protocol.DependencyKeyRemoval(id, key))
+    SetEntry(key, entry) -> {
+      use #(provider_id, provider_entry) <- result.try(resolve_provider(
+        env,
+        id,
+        providers,
+        key,
+      ))
+      let provider_data = env.entry_data(provider_entry)
+      let current_table = to_raw(provider_data.service_table)
+      use old_entry <- result.try(case dict.get(current_table, key) {
+        Ok(old) -> Ok(old)
         Error(Nil) -> Error(protocol.UnboundDependency(id, key))
-      },
-    )
-    Ok(#(next_env, [RestoreDependency(key, old_entry), ..undos]))
+      })
+      use updated <- result.try(
+        case
+          set_entry(
+            provider_data.provides,
+            provider_data.service_table,
+            key,
+            entry,
+          )
+        {
+          Ok(table) -> Ok(table)
+          Error(_) -> Error(protocol.UnboundDependency(id, key))
+        },
+      )
+      use next_env <- result.try(
+        case env.set_service_table(env, provider_id, updated) {
+          Ok(next) -> Ok(next)
+          Error(Nil) -> Error(protocol.UnboundDependency(id, key))
+        },
+      )
+      Ok(#(next_env, [RestoreDependency(key, old_entry), ..accumulated]))
+    }
+  }
+}
+
+fn apply_dependency_changes(
+  env: Env,
+  id: InstanceId,
+  providers: Providers,
+  changes: List(EntryChange),
+) -> Result(#(Env, List(Undo)), Error) {
+  list.try_fold(changes, #(env, []), fn(state, change) {
+    let #(current, accumulated) = state
+    apply_dependency_change(current, id, providers, accumulated, change)
   })
+}
+
+fn require_bound_providers(
+  entry: Entry,
+  providers: Providers,
+  id: InstanceId,
+) -> Result(Nil, Error) {
+  case query.entry_providers(entry) {
+    None -> Error(protocol.ProviderViewNotBound(id))
+    Some(bound) ->
+      case same_providers(bound, providers) {
+        True -> Ok(Nil)
+        False -> Error(protocol.ProviderViewNotBound(id))
+      }
+  }
+}
+
+/// 校验依赖键变更并合并到提供者现有服务表；只允许已声明且提供者表已有的键改值，
+/// 新增与删除都会被拒绝。
+pub fn write_dependencies(
+  env: Env,
+  id: InstanceId,
+  providers: Providers,
+  changes: List(EntryChange),
+) -> Result(#(Env, List(Undo)), Error) {
+  case env.find(env, id) {
+    None -> Error(protocol.UnknownInstance(id))
+    Some(entry) -> {
+      use _ <- result.try(require_bound_providers(entry, providers, id))
+      let data = env.entry_data(entry)
+      use _ <- result.try(validate_dependency_changes(
+        env,
+        id,
+        data.deps,
+        providers,
+        changes,
+      ))
+      apply_dependency_changes(env, id, providers, changes)
+    }
+  }
 }
 
 fn apply_delta(
@@ -295,21 +362,23 @@ fn apply_delta(
   undo_step: Undo,
 ) -> Result(#(Env, InstanceData, List(Undo)), Error) {
   let table = delta_service_table(delta)
-  let writes = dependency_entries(delta)
+  let changes =
+    dependency_entries(delta)
+    |> list.map(fn(entry) { SetEntry(entry.0, entry.1) })
   use accepted <- result.try(validate_service_table(data.provides, table, id))
   use _ <- result.try(validate_undo(undo_step, data.provides, data.deps, id))
-  use _ <- result.try(validate_dependency_writes(
+  use _ <- result.try(validate_dependency_changes(
     env,
     id,
     data.deps,
     providers,
-    writes,
+    changes,
   ))
-  use #(after_deps, dep_undos) <- result.try(apply_dependency_writes(
+  use #(after_deps, dep_undos) <- result.try(apply_dependency_changes(
     env,
     id,
     providers,
-    writes,
+    changes,
   ))
   let new_data = InstanceDataCtor(..data, service_table: accepted)
   Ok(#(after_deps, new_data, list.append(dep_undos, [undo_step])))

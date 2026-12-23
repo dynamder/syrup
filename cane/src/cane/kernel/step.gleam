@@ -7,8 +7,7 @@ import cane/kernel/instance.{
 import cane/kernel/operations
 import cane/kernel/query
 import cane/model/effect.{
-  type IteratorError, ContextMismatch, Instantiate, IteratorNotBound, Raise,
-  Yield,
+  type IteratorError, Instantiate, IteratorNotBound, OwnerMismatch, Raise, Yield,
 }
 import cane/model/identity.{
   type InstanceId, type InstanceName, type Namespace, instance_id,
@@ -32,8 +31,8 @@ pub type InterruptBranch {
 fn iterator_error(id: InstanceId, error: IteratorError) -> Error {
   case error {
     IteratorNotBound -> protocol.IteratorNotBound(id)
-    ContextMismatch(expected, actual) ->
-      protocol.IteratorContextMismatch(expected, actual)
+    OwnerMismatch(expected, actual) ->
+      protocol.IteratorOwnerMismatch(expected, actual)
   }
 }
 
@@ -171,11 +170,9 @@ fn probe_equal_target(
   id: InstanceId,
   instance: Instance(Loading),
   remaining: effect.Iterator,
-  required: values.Providers,
 ) -> Result(#(Env, List(protocol.Action)), Error) {
-  use ctx <- result.try(query.context_for(env, id, required))
   use next_step <- result.try(
-    effect.next(remaining, ctx)
+    effect.next(remaining, id)
     |> result.map_error(fn(error) { iterator_error(id, error) }),
   )
   case next_step {
@@ -218,7 +215,6 @@ fn probe_interrupted_target(
   id: InstanceId,
   instance: Instance(Loading),
   remaining: effect.Iterator,
-  required: values.Providers,
   branch: InterruptBranch,
 ) -> Result(#(Env, List(protocol.Action)), Error) {
   case branch {
@@ -227,9 +223,8 @@ fn probe_interrupted_target(
       Ok(#(next_env, []))
     }
     Land -> {
-      use ctx <- result.try(query.context_for(env, id, required))
       use next_step <- result.try(
-        effect.next(remaining, ctx)
+        effect.next(remaining, id)
         |> result.map_error(fn(error) { iterator_error(id, error) }),
       )
       case next_step {
@@ -284,16 +279,8 @@ fn probe_one(
       let #(remaining, _, required) = loading_parts(instance)
       use target <- result.try(query.required_providers(env, id))
       case target_is_current(target, required) {
-        True -> probe_equal_target(env, id, instance, remaining, required)
-        False ->
-          probe_interrupted_target(
-            env,
-            id,
-            instance,
-            remaining,
-            required,
-            branch,
-          )
+        True -> probe_equal_target(env, id, instance, remaining)
+        False -> probe_interrupted_target(env, id, instance, remaining, branch)
       }
     }
     _ -> Ok(#(env, []))
