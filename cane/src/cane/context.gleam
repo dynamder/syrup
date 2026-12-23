@@ -1,8 +1,9 @@
 import cane/bindings.{type Bindings}
 import cane/instance_name.{type InstanceName}
+import cane/providers.{type Providers}
 import cane/service_key.{type ServiceKey}
 import cane/service_value.{type ServiceValue}
-import cane/table.{type Resolution, type Table}
+import cane/table.{type Table}
 import gleam/dict
 import gleam/option.{type Option, None, Some}
 
@@ -12,7 +13,7 @@ pub opaque type Context {
   Context(
     name: InstanceName,
     bindings: Bindings,
-    resolution: Resolution,
+    providers: Providers,
     dep_values: Table,
   )
 }
@@ -22,13 +23,13 @@ pub opaque type Context {
 pub fn new(
   name: InstanceName,
   bindings: Bindings,
-  resolution: Resolution,
+  providers: Providers,
   dep_values: Table,
 ) -> Context {
   Context(
     name: name,
     bindings: bindings,
-    resolution: resolution,
+    providers: providers,
     dep_values: dep_values,
   )
 }
@@ -47,10 +48,10 @@ pub fn bindings(ctx: Context) -> Bindings {
   }
 }
 
-/// 已解析的依赖提供者 ω（只记身份）。
-pub fn resolution(ctx: Context) -> Resolution {
+/// 已解析的依赖提供者。
+pub fn providers(ctx: Context) -> Providers {
   case ctx {
-    Context(_, _, resolution, _) -> resolution
+    Context(_, _, providers, _) -> providers
   }
 }
 

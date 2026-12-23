@@ -1,5 +1,5 @@
+import cane/error.{type Error}
 import cane/instance_name.{type InstanceName}
-import cane/kernel_error.{type KernelError}
 import cane/service_key.{type ServiceKey}
 import cane/undo.{type Undo}
 
@@ -10,5 +10,5 @@ pub type Action {
   /// L-Unload 逐个发出逆操作（p37）。
   RunUndo(name: InstanceName, undo: Undo)
   StopComponent(name: InstanceName)
-  Reject(error: KernelError)
+  Reject(error: Error)
 }

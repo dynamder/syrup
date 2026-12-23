@@ -1,14 +1,15 @@
 import cane/action
-import cane/derivation
+import cane/env.{type Env}
+import cane/error.{type Error}
 import cane/event.{type Event, Insert, InsertAnonymous, Remove, Retire}
-import cane/instance.{Active, Inactive, Reloading, Unloading}
+import cane/instance.{type Instance, active_parts, loading_parts}
 import cane/instance_name.{type InstanceName}
-import cane/iterator.{type Iterator, Raise, Yield}
-import cane/kernel_error
-import cane/rules
-import cane/state.{type State, lookup}
-import cane/table.{type Resolution}
-import gleam/dict
+import cane/instance_phase.{type Loading}
+import cane/iterator.{Raise, Yield}
+import cane/operations
+import cane/providers
+import cane/query
+import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -19,259 +20,237 @@ pub type DivertBranch {
   Abort
 }
 
-fn sorted_names(state: State) -> List(InstanceName) {
-  state.instances
+fn sorted_names(table: Dict(InstanceName, a)) -> List(InstanceName) {
+  table
   |> dict.keys
-  |> list.sort(fn(a, b) {
-    string.compare(instance_name.to_string(a), instance_name.to_string(b))
+  |> list.sort(fn(left, right) {
+    string.compare(
+      instance_name.to_string(left),
+      instance_name.to_string(right),
+    )
   })
 }
 
-fn apply_event(
-  state: State,
-  event: Event,
-) -> Result(State, kernel_error.KernelError) {
+fn apply_event(env: Env, event: Event) -> Result(Env, Error) {
   case event {
-    Insert(name, component) -> rules.insert(state, name, component)
+    Insert(name, component) -> operations.insert(env, name, component)
     InsertAnonymous(component) ->
-      case rules.insert_anonymous(state, component) {
-        Ok(#(new_state, _name)) -> Ok(new_state)
-        Error(err) -> Error(err)
-      }
-    Retire(name) -> rules.retire(state, name)
-    Remove(name) -> rules.remove(state, name)
+      operations.insert_anonymous(env, component)
+      |> result.map(fn(inserted) { inserted.0 })
+    Retire(name) -> operations.retire(env, name)
+    Remove(name) -> operations.remove(env, name)
   }
 }
 
-fn target_matches(expected: Option(Resolution), omega: Resolution) -> Bool {
-  case expected {
-    Some(target) -> derivation.same_resolution(target, omega)
+fn target_is_current(
+  target: Option(providers.Providers),
+  required: providers.Providers,
+) -> Bool {
+  case target {
+    Some(current) -> providers.same(current, required)
     None -> False
-  }
-}
-
-fn target_is_omega(
-  state: State,
-  name: InstanceName,
-  omega: Resolution,
-) -> Result(Bool, kernel_error.KernelError) {
-  case derivation.expected_resolution(state, name) {
-    Error(err) -> Error(kernel_error.UnknownInstance(err))
-    Ok(None) -> Ok(False)
-    Ok(Some(target)) -> Ok(derivation.same_resolution(target, omega))
   }
 }
 
 fn apply_names(
   names: List(InstanceName),
-  state: State,
-  actions: List(action.Action),
-  apply_one: fn(State, InstanceName) ->
-    Result(#(State, List(action.Action)), kernel_error.KernelError),
-) -> Result(#(State, List(action.Action)), kernel_error.KernelError) {
-  case names {
-    [] -> Ok(#(state, actions))
-    [name, ..rest] ->
-      case apply_one(state, name) {
-        Error(err) -> Error(err)
-        Ok(#(next_state, new_actions)) ->
-          apply_names(
-            rest,
-            next_state,
-            list.append(actions, new_actions),
-            apply_one,
-          )
+  env: Env,
+  apply_one: fn(Env, InstanceName) -> Result(#(Env, List(action.Action)), Error),
+) -> Result(#(Env, List(action.Action)), Error) {
+  use #(env, actions) <- result.try(
+    list.try_fold(names, #(env, []), fn(state, name) {
+      let #(current, actions) = state
+      use #(next, new_actions) <- result.try(apply_one(current, name))
+      Ok(#(next, list.append(actions, new_actions)))
+    }),
+  )
+  Ok(#(env, actions))
+}
+
+fn leave_one(
+  env: Env,
+  name: InstanceName,
+) -> Result(#(Env, List(action.Action)), Error) {
+  case dict.get(env.active, name) {
+    Error(Nil) -> Ok(#(env, []))
+    Ok(instance) -> {
+      let #(_, required) = active_parts(instance)
+      use target <- result.try(query.required_providers(env, name))
+      case target_is_current(target, required) {
+        True -> Ok(#(env, []))
+        False -> operations.stop_providing(env, name, instance)
+      }
+    }
+  }
+}
+
+fn unload_one(
+  env: Env,
+  name: InstanceName,
+) -> Result(#(Env, List(action.Action)), Error) {
+  case dict.get(env.unloading, name) {
+    Error(Nil) -> Ok(#(env, []))
+    Ok(instance) ->
+      case query.has_dependents(env, name) {
+        True -> Ok(#(env, []))
+        False -> operations.finish_unloading(env, name, instance)
       }
   }
 }
 
-fn leave_phase(
-  state: State,
-) -> Result(#(State, List(action.Action)), kernel_error.KernelError) {
-  let names = sorted_names(state)
-  apply_names(names, state, [], fn(current, name) {
-    case lookup(current, name) {
-      Error(_) -> Ok(#(current, []))
-      Ok(inst) ->
-        case inst.state {
-          Active(_, omega) ->
-            case target_is_omega(current, name, omega) {
-              Error(err) -> Error(err)
-              Ok(True) -> Ok(#(current, []))
-              Ok(False) -> rules.leave(current, name)
-            }
-          _ -> Ok(#(current, []))
+fn begin_one(
+  env: Env,
+  name: InstanceName,
+) -> Result(#(Env, List(action.Action)), Error) {
+  case dict.get(env.inactive, name) {
+    Error(Nil) -> Ok(#(env, []))
+    Ok(instance) -> {
+      use target <- result.try(query.required_providers(env, name))
+      case instance.data.failure, target {
+        Some(_), _ -> Ok(#(env, []))
+        None, None -> Ok(#(env, []))
+        None, Some(_) -> {
+          use next <- result.try(operations.start_loading(env, name, instance))
+          Ok(#(next, []))
         }
+      }
     }
-  })
-}
-
-fn unload_phase(
-  state: State,
-) -> Result(#(State, List(action.Action)), kernel_error.KernelError) {
-  let names = sorted_names(state)
-  apply_names(names, state, [], fn(current, name) {
-    case lookup(current, name) {
-      Error(_) -> Ok(#(current, []))
-      Ok(inst) ->
-        case inst.state {
-          Unloading(_, _) ->
-            case derivation.is_relied_on(current, name) {
-              True -> Ok(#(current, []))
-              False -> rules.unload(current, name)
-            }
-          _ -> Ok(#(current, []))
-        }
-    }
-  })
-}
-
-fn begin_phase(
-  state: State,
-) -> Result(#(State, List(action.Action)), kernel_error.KernelError) {
-  let names = sorted_names(state)
-  apply_names(names, state, [], fn(current, name) {
-    case lookup(current, name) {
-      Error(_) -> Ok(#(current, []))
-      Ok(inst) ->
-        case inst.state {
-          Inactive ->
-            case inst.outcome {
-              Some(_) -> Ok(#(current, []))
-              None ->
-                case derivation.expected_resolution(current, name) {
-                  Error(err) -> Error(kernel_error.UnknownInstance(err))
-                  Ok(None) -> Ok(#(current, []))
-                  Ok(Some(_)) ->
-                    case rules.begin(current, name) {
-                      Ok(next_state) -> Ok(#(next_state, []))
-                      Error(err) -> Error(err)
-                    }
-                }
-            }
-          _ -> Ok(#(current, []))
-        }
-    }
-  })
-}
-
-fn reloading_names(state: State) -> List(InstanceName) {
-  sorted_names(state)
-  |> list.filter(fn(name) {
-    case lookup(state, name) {
-      Ok(inst) ->
-        case inst.state {
-          Reloading(_, _, _) -> True
-          _ -> False
-        }
-      Error(_) -> False
-    }
-  })
+  }
 }
 
 fn probe_equal_target(
-  state: State,
+  env: Env,
   name: InstanceName,
-  remaining: Iterator,
-  omega: Resolution,
-) -> Result(#(State, List(action.Action)), kernel_error.KernelError) {
-  case derivation.context_for(state, name, omega) {
-    Error(err) -> Error(kernel_error.UnknownInstance(err))
-    Ok(ctx) ->
-      case iterator.next(remaining, ctx) {
-        None ->
-          case rules.finish(state, name) {
-            Ok(#(next_state, actions)) -> Ok(#(next_state, actions))
-            Error(err) -> Error(err)
-          }
-        Some(Yield(update, undo, next)) ->
-          rules.advance(state, name, update, undo, next)
-        Some(Raise(reason)) ->
-          case rules.fail(state, name, reason) {
-            Ok(next_state) -> Ok(#(next_state, []))
-            Error(err) -> Error(err)
-          }
-      }
+  instance: Instance(Loading),
+  remaining: iterator.Iterator,
+  required: providers.Providers,
+) -> Result(#(Env, List(action.Action)), Error) {
+  use ctx <- result.try(query.context_for(env, name, required))
+  case iterator.next(remaining, ctx) {
+    None -> operations.complete_loading(env, name, instance)
+    Some(Yield(update, undo, next)) -> {
+      use next_env <- result.try(operations.apply_step(
+        env,
+        name,
+        instance,
+        update,
+        undo,
+        next,
+      ))
+      Ok(#(next_env, []))
+    }
+    Some(Raise(reason)) -> {
+      use next_env <- result.try(operations.fail_loading(
+        env,
+        name,
+        instance,
+        reason,
+      ))
+      Ok(#(next_env, []))
+    }
   }
 }
 
 fn probe_diverted_target(
-  state: State,
+  env: Env,
   name: InstanceName,
-  remaining: Iterator,
-  omega: Resolution,
+  instance: Instance(Loading),
+  remaining: iterator.Iterator,
+  required: providers.Providers,
   branch: DivertBranch,
-) -> Result(#(State, List(action.Action)), kernel_error.KernelError) {
+) -> Result(#(Env, List(action.Action)), Error) {
   case branch {
-    Abort ->
-      case rules.divert_without_step(state, name) {
-        Ok(next_state) -> Ok(#(next_state, []))
-        Error(err) -> Error(err)
+    Abort -> {
+      use next_env <- result.try(operations.abort_loading(env, name, instance))
+      Ok(#(next_env, []))
+    }
+    Land -> {
+      use ctx <- result.try(query.context_for(env, name, required))
+      case iterator.next(remaining, ctx) {
+        None -> {
+          use next_env <- result.try(operations.interrupt_loading(
+            env,
+            name,
+            instance,
+            None,
+          ))
+          Ok(#(next_env, []))
+        }
+        Some(Yield(update, undo, _)) -> {
+          use next_env <- result.try(operations.interrupt_loading(
+            env,
+            name,
+            instance,
+            Some(#(update, undo)),
+          ))
+          Ok(#(next_env, []))
+        }
+        Some(Raise(reason)) -> {
+          use next_env <- result.try(operations.fail_loading(
+            env,
+            name,
+            instance,
+            reason,
+          ))
+          Ok(#(next_env, []))
+        }
       }
-    Land ->
-      case derivation.context_for(state, name, omega) {
-        Error(err) -> Error(kernel_error.UnknownInstance(err))
-        Ok(ctx) ->
-          case iterator.next(remaining, ctx) {
-            Some(Yield(update, undo, _next)) ->
-              case rules.divert(state, name, Some(#(update, undo))) {
-                Ok(next_state) -> Ok(#(next_state, []))
-                Error(err) -> Error(err)
-              }
-            None ->
-              case rules.divert(state, name, None) {
-                Ok(next_state) -> Ok(#(next_state, []))
-                Error(err) -> Error(err)
-              }
-            Some(Raise(reason)) ->
-              case rules.fail(state, name, reason) {
-                Ok(next_state) -> Ok(#(next_state, []))
-                Error(err) -> Error(err)
-              }
-          }
-      }
+    }
   }
 }
 
 fn probe_one(
-  state: State,
+  env: Env,
   name: InstanceName,
   branch: DivertBranch,
-) -> Result(#(State, List(action.Action)), kernel_error.KernelError) {
-  case lookup(state, name) {
-    Error(_) -> Ok(#(state, []))
-    Ok(inst) ->
-      case inst.state {
-        Reloading(remaining, _, omega) ->
-          case derivation.expected_resolution(state, name) {
-            Error(err) -> Error(kernel_error.UnknownInstance(err))
-            Ok(expected) ->
-              case target_matches(expected, omega) {
-                True -> probe_equal_target(state, name, remaining, omega)
-                False ->
-                  probe_diverted_target(state, name, remaining, omega, branch)
-              }
-          }
-        _ -> Ok(#(state, []))
+) -> Result(#(Env, List(action.Action)), Error) {
+  case dict.get(env.loading, name) {
+    Error(Nil) -> Ok(#(env, []))
+    Ok(instance) -> {
+      let #(remaining, _, required) = loading_parts(instance)
+      use target <- result.try(query.required_providers(env, name))
+      case target_is_current(target, required) {
+        True -> probe_equal_target(env, name, instance, remaining, required)
+        False ->
+          probe_diverted_target(
+            env,
+            name,
+            instance,
+            remaining,
+            required,
+            branch,
+          )
       }
+    }
   }
 }
 
+fn leave_phase(env: Env) -> Result(#(Env, List(action.Action)), Error) {
+  apply_names(sorted_names(env.active), env, leave_one)
+}
+
+fn unload_phase(env: Env) -> Result(#(Env, List(action.Action)), Error) {
+  apply_names(sorted_names(env.unloading), env, unload_one)
+}
+
+fn begin_phase(env: Env) -> Result(#(Env, List(action.Action)), Error) {
+  apply_names(sorted_names(env.inactive), env, begin_one)
+}
+
 fn probe_phase(
-  state: State,
+  env: Env,
   branch: DivertBranch,
-) -> Result(#(State, List(action.Action)), kernel_error.KernelError) {
-  let names = reloading_names(state)
-  apply_names(names, state, [], fn(current, name) {
+) -> Result(#(Env, List(action.Action)), Error) {
+  apply_names(sorted_names(env.loading), env, fn(current, name) {
     probe_one(current, name, branch)
   })
 }
 
 fn run_round(
-  state: State,
+  env: Env,
   branch: DivertBranch,
-) -> Result(#(State, List(action.Action)), kernel_error.KernelError) {
-  use #(after_leave, leave_actions) <- result.try(leave_phase(state))
+) -> Result(#(Env, List(action.Action)), Error) {
+  use #(after_leave, leave_actions) <- result.try(leave_phase(env))
   use #(after_unload, unload_actions) <- result.try(unload_phase(after_leave))
   use #(after_begin, begin_actions) <- result.try(begin_phase(after_unload))
   use #(after_probe, probe_actions) <- result.try(probe_phase(
@@ -288,80 +267,65 @@ fn run_round(
 }
 
 fn settle_loop(
-  state: State,
+  env: Env,
   branch: DivertBranch,
   fuel: Int,
   rounds: Int,
   actions: List(action.Action),
-) -> Result(#(State, List(action.Action)), kernel_error.KernelError) {
-  case derivation.is_settled(state) {
-    True -> Ok(#(state, actions))
-    False ->
-      case rounds < fuel {
-        False -> Error(kernel_error.StepLimitExceeded)
-        True ->
-          case run_round(state, branch) {
-            Error(err) -> Error(err)
-            Ok(#(next_state, round_actions)) ->
-              settle_loop(
-                next_state,
-                branch,
-                fuel,
-                rounds + 1,
-                list.append(actions, round_actions),
-              )
-          }
-      }
+) -> Result(#(Env, List(action.Action)), Error) {
+  case query.is_settled(env) {
+    True -> Ok(#(env, actions))
+    False -> {
+      use #(next_env, round_actions) <- result.try(case rounds < fuel {
+        False -> Error(error.StepLimitExceeded)
+        True -> run_round(env, branch)
+      })
+      settle_loop(
+        next_env,
+        branch,
+        fuel,
+        rounds + 1,
+        list.append(actions, round_actions),
+      )
+    }
   }
 }
 
 fn stabilize_checked(
-  state: State,
+  env: Env,
   branch: DivertBranch,
   fuel: Int,
-) -> Result(#(State, List(action.Action)), kernel_error.KernelError) {
-  settle_loop(state, branch, fuel, 0, [])
+) -> Result(#(Env, List(action.Action)), Error) {
+  settle_loop(env, branch, fuel, 0, [])
 }
 
-/// 施加一次事件并自驱到静默；事件或稳定化失败时回退到输入 state 并只返回 Reject。
-/// `fuel` 单位为轮（一轮 = L-Leave → L-Unload → L-Begin → Reloading 探测各扫一遍），
-/// 每轮每个实例至多前进一个生命周期步。内核不检查迭代器闭包长度（论文把
-/// `len(e_n) ≤ K` 当作组件假设），因此 fuel 必须由调用方按自己的脚本长度显式给出；
-/// 不提供默认值，以免误拒产出次数更多的合法长脚本。
 pub fn step_with(
-  state: State,
+  env: Env,
   event: Event,
   branch: DivertBranch,
   fuel: Int,
-) -> #(State, List(action.Action)) {
-  case apply_event(state, event) {
-    Error(err) -> #(state, [action.Reject(err)])
+) -> #(Env, List(action.Action)) {
+  case apply_event(env, event) {
+    Error(err) -> #(env, [action.Reject(err)])
     Ok(after_event) ->
       case stabilize_checked(after_event, branch, fuel) {
-        Ok(#(stable_state, actions)) -> #(stable_state, actions)
-        Error(err) -> #(state, [action.Reject(err)])
+        Ok(#(stable_env, actions)) -> #(stable_env, actions)
+        Error(err) -> #(env, [action.Reject(err)])
       }
   }
 }
 
-/// 默认按 Land 分支施加事件并自驱；`fuel` 语义同 `step_with`（单位为轮）。
-pub fn step(
-  state: State,
-  event: Event,
-  fuel: Int,
-) -> #(State, List(action.Action)) {
-  step_with(state, event, Land, fuel)
+pub fn step(env: Env, event: Event, fuel: Int) -> #(Env, List(action.Action)) {
+  step_with(env, event, Land, fuel)
 }
 
-/// 从给定 state 自驱到静默；`fuel` 单位为轮（语义同 `step_with`）；
-/// 失败（如燃料耗尽）时回退到输入 state 并只返回 Reject。
 pub fn stabilize(
-  state: State,
+  env: Env,
   branch: DivertBranch,
   fuel: Int,
-) -> #(State, List(action.Action)) {
-  case stabilize_checked(state, branch, fuel) {
-    Ok(#(new_state, actions)) -> #(new_state, actions)
-    Error(err) -> #(state, [action.Reject(err)])
+) -> #(Env, List(action.Action)) {
+  case stabilize_checked(env, branch, fuel) {
+    Ok(#(new_env, actions)) -> #(new_env, actions)
+    Error(err) -> #(env, [action.Reject(err)])
   }
 }

@@ -1,5 +1,8 @@
 import cane/service_key.{type ServiceKey}
 import cane/service_value.{type ServiceValue}
+import cane/table.{type Table}
+import gleam/dict
+import gleam/list
 
 /// h（Def 17 p15）：本步的撤回见证，也是 accumulator 栈的元素。
 /// 用 `derivation.apply_undo` 按构造子撤销一步写入。
@@ -19,4 +22,16 @@ pub fn written_keys(undo: Undo) -> List(ServiceKey) {
     Restore(key, _) -> [key]
     Custom(_) -> []
   }
+}
+
+pub fn apply(table: Table, undo: Undo) -> Table {
+  case undo {
+    Withdraw(key) -> dict.delete(table, key)
+    Restore(key, value) -> dict.insert(table, key, value)
+    Custom(_) -> table
+  }
+}
+
+pub fn apply_all(table: Table, undo_stack: List(Undo)) -> Table {
+  list.fold(undo_stack, table, apply)
 }

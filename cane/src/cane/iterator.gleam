@@ -41,16 +41,19 @@ pub fn owned_by(iterator: Iterator, owner: InstanceName) -> Iterator {
 /// 违反是内核不变量破坏，直接 panic 让误用在测试期暴露，而不是静默错配。
 pub fn next(iterator: Iterator, ctx: Context) -> Option(Step) {
   case iterator {
-    Iterator(owner, next) ->
-      case owner {
-        Some(owner_name) ->
-          case owner_name == context.name(ctx) {
-            True -> next(ctx)
-            False ->
-              panic as "iterator.next: context name does not match iterator owner"
-          }
-        None ->
-          panic as "iterator.next: iterator has no owner bound; call owned_by first"
-      }
+    Iterator(Some(owner), next) -> run_next(owner, next, ctx)
+    Iterator(None, _) ->
+      panic as "iterator.next: iterator has no owner bound; call owned_by first"
+  }
+}
+
+fn run_next(
+  owner: InstanceName,
+  next: fn(Context) -> Option(Step),
+  ctx: Context,
+) -> Option(Step) {
+  case owner == context.name(ctx) {
+    True -> next(ctx)
+    False -> panic as "iterator.next: context name does not match iterator owner"
   }
 }

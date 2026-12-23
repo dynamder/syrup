@@ -1,6 +1,7 @@
 # syrup 设计文档：OTP 上的可组合 agent harness 内核
 
-- 状态：v0.7（2026-12-23）
+- 状态：v0.8（2026-12-24）
+- 修订说明（v0.8，2026-12-24）：内核按工程可读性重构：`State` 改为 `Env`（按阶段分 `inactive` / `loading` / `active` / `unloading` 四张表）；`Lifecycle` 改为 `instance_phase` 模块中的 `Inactive` / `Loading` / `Active` / `Unloading`；`Reloading` 改名 `Loading`（首次加载与重新加载共用同一阶段）；`Instance` 以阶段类型参数做 type state；`rules.gleam` 改为 `operations.gleam`；`derivation.gleam` 改为 `query.gleam`；`expected_resolution` 改为 `required_providers`；`Resolution` 改为 `Providers`；`Instance.outcome` 改为 `failure`；`equiv` 移出生产 `src`。语义与论文契约未变。
 - 修订说明（v0.7，2026-12-23）：`Context` 增加依赖值读取投影 `dep_values`（`σ_m | d_n`，经 committed ω 读，Def 55(2) p38）；读依赖值已提供、写依赖键仍不提供（组件语言裁剪，规则与定理不变）。
 - 修订说明：v0.6：`Value` 改名 `ServiceValue`（模块 `cane/service_value`）；终止探测协议已由人确认为等价变换；语义未变。v0.5：对齐 cane spec v3.2（M0-1c：16 模块拆分、论文术语↔工程命名映射表、§5.1/§5.3 按 `Instance`/`Bindings`/`Update`/`Resolution`/`Undo`/`Context`/`next -> Option(Step)`/`owned_by` 对齐、补充注册表键与实例名字必须是 binary 且禁止 atom 的约束）；此前 v0.4：补回 interception 用途说明、§5.1 示意类型对齐并标注仅示意；v0.3：效应模型改为内核自驱纯闭包迭代器 + M1 host-applies-δ；v0.2：理论层按论文 arXiv:2608.25512 校订。
 - v0.2 清单外调整：v0.2 除 42 条清单外还做了若干一致性调整，逐条见 `docs/tmp/cane/design-revision-log.md` 的“顺带调整”一节。
@@ -108,27 +109,29 @@ syrup 是一个用 Gleam 编写、运行在 BEAM 上的高度可扩展、可定�
 |---|---|---|
 | fiber（Def 49 p32：注册表 `F_γ` 的一行） | `Fiber` | `Instance` |
 | 名字集 𝔑（注册表的键） | `FiberName` | `InstanceName` |
-| — | `UnknownFiber` | `state.UnknownInstance` |
-| `F_γ : 𝔑 ⇀ 𝔉Γ`（Def 50 p32） | `State.fibers` | `State.instances` |
+| — | `UnknownFiber` | `error.Error` / `env.Entry` |
+| `F_γ : 𝔑 ⇀ 𝔉Γ`（Def 50 p32） | `State.fibers` | `Env` 的 `inactive` / `loading` / `active` / `unloading` 四张阶段表 |
 | σ_n：该实例自己建立的绑定表 | `Own` / `own` | `Bindings` / `bindings` |
 | δ：一次迭代写下的完整新 bindings（不是补丁） | `Delta` | `Update` |
 | Def 48 p31 `dom(σ_n) ⊆ p_n` | `UndeclaredProvide`（单模块） | `update.UndeclaredKey` |
-| `i(γ)` 读取的上下文 | `IteratorContext` | `Context` |
-| ω（Def 49 p32）：依赖键 → 提供者名字，只记身份 | `CommittedView` | `Resolution` |
+| `i(γ)` 读取的上下文 | `IteratorContext` | `Context`（含 `bindings` / `providers` / `dep_values`） |
+| ω（Def 49 p32）：依赖键 → 提供者名字，只记身份 | `CommittedView` | `Providers`（字段名 `providers`） |
 | h（Def 17 p15）：本步的撤回见证 | `Inverse` | `Undo` |
-| σ_γ（式 46 p33）：只并 Active 实例 | `sigma_gamma` | `visible_bindings` |
-| γ ⊧ d（p33） | `models` | `deps_satisfied` |
-| target_n（Def 53 式 48 p35） | `target` / `target_by_name` | `expected_resolution`（唯一入口） |
-| installed_n（式 44 p32） | `installed` | `is_installed` |
-| relied_n（Def 54 式 50 p36） | `relied` | `is_relied_on` |
-| quiet（Def 53 式 49 p35 + §4.4 p56） | `quiet` | `is_settled` |
-| g 的 LIFO 应用（p36） | `apply_inverse` / `apply_accumulator` | `apply_undo` / `apply_undos` |
-| O-Remove 前提 `σ_n=∅`（p34） | `KernelError.TableNotEmpty` | `KernelError.BindingsNotEmpty` |
+| σ_γ（式 46 p33）：只并 Active 实例 | `sigma_gamma` | `query.visible_services` |
+| γ ⊧ d（p33） | `models` | `query.deps_satisfied` |
+| target_n（Def 53 式 48 p35） | `target` / `target_by_name` | `query.required_providers`（唯一入口） |
+| installed_n（式 44 p32） | `installed` | `query.is_installed` |
+| relied_n（Def 54 式 50 p36） | `relied` | `query.has_dependents` |
+| quiet（Def 53 式 49 p35 + §4.4 p56） | `quiet` | `query.is_settled` |
+| g 的 LIFO 应用（p36） | `apply_inverse` / `apply_accumulator` | `undo.apply` / `undo.apply_all` |
+| 阶段 θ | `Lifecycle` | `instance_phase.Inactive` / `Loading` / `Active` / `Unloading`；`Instance(phase)` 做 type state |
+| §4.4 error outcome | `outcome` | `InstanceData.failure: Option(String)` |
+| O-Remove 前提 `σ_n=∅`（p34） | `KernelError.TableNotEmpty` | `error.Error.BindingsNotEmpty` |
 | L-Unload 逐个发出逆操作（p37） | `Action.RunInverse` | `Action.RunUndo` |
 | 键在 `service_key.new` 构造即校验，事件路径不可达 | `KernelError.InvalidKey` | 删除 |
 | 契约 2：未知名字在调用点不可表示 | `FiberRef` | 删除；改为“不存在静默路径”（按名字的公开函数返回 `Result`，唯一例外 `is_relied_on`：Def 54 量词 + Def 63(3) 的数学结论） |
 
-保留不改：`Component`（Def 48 的 `(d,p,e)`）、`Parent`（π）、`Lifecycle`（θ）、`Step.Yield/Raise`、`deps/provides/retired/outcome/accumulator`、`provider_of`、`Table`。模块归属：`Instance`/`Lifecycle`/`Parent` 归 `cane/instance`，`Iterator`/`Step` 归 `cane/iterator`，`Table`/`Resolution` 归 `cane/table`（记录形状/别名，不是带校验的 newtype）；`src/cane.gleam` 只做类型别名。
+保留不改：`Component`（Def 48 的 `(d,p,e)`）、`Parent`（π）、`Step.Yield/Raise`、`deps/provides/retired/failure`、`provider_of`、`Table`。模块归属：`Instance`/`InstanceData`/`Parent` 归 `cane/instance`，阶段数据归 `cane/instance_phase`，`Providers` 归 `cane/providers`，登记表 `Env` 归 `cane/env`，只读判断归 `cane/query`，状态转换归 `cane/operations`，驱动循环归 `cane/step`，`Iterator`/`Step` 归 `cane/iterator`，`Table` 归 `cane/table`；`src/cane.gleam` 只做类型别名。
 
 ## 3. Cordis 语义 → Gleam / BEAM 映射
 
@@ -184,7 +187,7 @@ syrup 是一个用 Gleam 编写、运行在 BEAM 上的高度可扩展、可定�
 
 ### 5.1 数据模型（示意）
 
-以下为示意（非权威定义），权威类型与精确签名见 cane 规格 `docs/tmp/cane/spec.md` §2（v3.2）；与 spec v3.2 有语义差异之处已在代码注释中标出，不要据此推断 M0 的精确签名。
+v0.8 当前实现以 `cane/src` 为准：`Env` 按 `InstancePhase` 的四张阶段表存储，`Instance(phase)` 用阶段类型参数做 type state；当前权威类型见 `cane/env.gleam`、`cane/instance.gleam`、`cane/instance_phase.gleam`。以下保留早先的 M1 承载示意，仅用于对照 generation/target/pid 等未来字段；M0 代码不含这些字段。
 
 ```gleam
 // 仅示意：命名与 cane 规格 spec v3.2 对齐；权威签名见 docs/tmp/cane/spec.md §2
