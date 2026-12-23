@@ -340,43 +340,61 @@ fn spec_name_gen() -> qcheck.Generator(String) {
   qcheck.map(qcheck.bounded_int(0, 2), pool_name)
 }
 
-fn edit_gen(key: String) -> qcheck.Generator(Edit) {
+fn component_keys(index: Int) -> List(String) {
+  [pool_key(index), pool_key(index + 3)]
+}
+
+fn single_key_edit_gen(key: String) -> qcheck.Generator(Edit) {
   qcheck.from_generators(
     qcheck.map(value_gen(), fn(value) { Put(key, value) }),
     [qcheck.return(Drop(key)), qcheck.return(NoChange)],
   )
 }
 
-fn edit_list_gen(key: String, max_length: Int) -> qcheck.Generator(List(Edit)) {
-  qcheck.generic_list(edit_gen(key), qcheck.bounded_int(0, max_length))
+fn edit_gen(keys: List(String)) -> qcheck.Generator(Edit) {
+  case keys {
+    [] -> qcheck.return(NoChange)
+    [first, ..rest] ->
+      qcheck.from_generators(
+        single_key_edit_gen(first),
+        list.map(rest, single_key_edit_gen),
+      )
+  }
 }
 
-fn totalized(edits: List(Edit), key: String, total: Bool) -> List(Edit) {
+fn edit_list_gen(
+  keys: List(String),
+  max_length: Int,
+) -> qcheck.Generator(List(Edit)) {
+  qcheck.generic_list(edit_gen(keys), qcheck.bounded_int(0, max_length))
+}
+
+fn totalized(edits: List(Edit), keys: List(String), total: Bool) -> List(Edit) {
   case total {
-    True -> list.append(edits, [Put(key, "tv")])
+    True -> list.append(edits, list.map(keys, fn(key) { Put(key, "tv") }))
     False -> edits
   }
 }
 
 fn component_edits_gen(
-  key: String,
+  keys: List(String),
   total: Bool,
 ) -> qcheck.Generator(List(Edit)) {
   let max_edits = case total {
-    True -> 3
+    True -> max_int(0, 4 - list.length(keys))
     False -> 4
   }
-  qcheck.map(edit_list_gen(key, max_edits), fn(edits) {
-    totalized(edits, key, total)
+  qcheck.map(edit_list_gen(keys, max_edits), fn(edits) {
+    totalized(edits, keys, total)
   })
 }
 
 fn deps_flags_gen() -> qcheck.Generator(List(Bool)) {
-  qcheck.fixed_length_list_from(qcheck.bool(), 2)
+  qcheck.fixed_length_list_from(qcheck.bool(), 4)
 }
 
 fn p2_deps(flags: List(Bool)) -> List(String) {
-  let candidates = [pool_key(0), pool_key(1)]
+  let candidates = list.append(component_keys(0), component_keys(1))
   list.filter_map(list.zip(candidates, flags), fn(entry) {
     case entry.1 {
       True -> Ok(entry.0)
@@ -386,9 +404,12 @@ fn p2_deps(flags: List(Bool)) -> List(String) {
 }
 
 fn pool_gen(total: Bool) -> qcheck.Generator(List(ComponentSpec)) {
-  let p0_edits = component_edits_gen(pool_key(0), total)
-  let p1_edits = component_edits_gen(pool_key(1), total)
-  let p2_edits = component_edits_gen(pool_key(2), total)
+  let p0_keys = component_keys(0)
+  let p1_keys = component_keys(1)
+  let p2_keys = component_keys(2)
+  let p0_edits = component_edits_gen(p0_keys, total)
+  let p1_edits = component_edits_gen(p1_keys, total)
+  let p2_edits = component_edits_gen(p2_keys, total)
   qcheck.map4(
     p0_edits,
     p1_edits,
@@ -399,19 +420,19 @@ fn pool_gen(total: Bool) -> qcheck.Generator(List(ComponentSpec)) {
         ComponentSpec(
           name: pool_name(0),
           deps: [],
-          provides: [pool_key(0)],
+          provides: p0_keys,
           script: Script(edits: e0, raise_at: None, reason: ""),
         ),
         ComponentSpec(
           name: pool_name(1),
           deps: [pool_key(0)],
-          provides: [pool_key(1)],
+          provides: p1_keys,
           script: Script(edits: e1, raise_at: None, reason: ""),
         ),
         ComponentSpec(
           name: pool_name(2),
           deps: p2_deps(flags),
-          provides: [pool_key(2)],
+          provides: p2_keys,
           script: Script(edits: e2, raise_at: None, reason: ""),
         ),
       ]
@@ -420,9 +441,19 @@ fn pool_gen(total: Bool) -> qcheck.Generator(List(ComponentSpec)) {
 }
 
 fn raw_op_gen() -> qcheck.Generator(RawOp) {
-  qcheck.map2(qcheck.bounded_int(0, 3), qcheck.bounded_int(0, 5), fn(kind, arg) {
-    RawOp(kind: kind, arg: arg)
-  })
+  let insert_spec =
+    qcheck.map(qcheck.bounded_int(0, 2), fn(arg) { RawOp(kind: 0, arg: arg) })
+  let insert_anon =
+    qcheck.map(qcheck.bounded_int(0, 2), fn(arg) { RawOp(kind: 1, arg: arg) })
+  let retire_any =
+    qcheck.map(qcheck.bounded_int(0, 5), fn(arg) { RawOp(kind: 2, arg: arg) })
+  let remove_any =
+    qcheck.map(qcheck.bounded_int(0, 5), fn(arg) { RawOp(kind: 3, arg: arg) })
+  qcheck.from_weighted_generators(#(3, insert_spec), [
+    #(3, insert_anon),
+    #(1, retire_any),
+    #(1, remove_any),
+  ])
 }
 
 fn raw_ops_gen() -> qcheck.Generator(List(RawOp)) {
@@ -575,6 +606,16 @@ pub fn total_scenario_gen() -> qcheck.Generator(Scenario) {
   qcheck.map2(pool_gen(True), raw_ops_gen(), scenario_of)
 }
 
+pub fn pool_scenario_gen() -> qcheck.Generator(Scenario) {
+  qcheck.map(pool_gen(False), fn(components) {
+    Scenario(
+      components: components,
+      orchestration: [],
+      max_script_len: scripts_max_len(components),
+    )
+  })
+}
+
 pub fn illegal_event_gen() -> qcheck.Generator(IllegalEvent) {
   qcheck.from_generators(qcheck.map(spec_name_gen(), IllegalDuplicateInsert), [
     qcheck.map(spec_name_gen(), IllegalProviderConflict),
@@ -614,9 +655,18 @@ pub fn illegal_case_gen() -> qcheck.Generator(IllegalCase) {
 }
 
 pub fn raise_script_gen() -> qcheck.Generator(Script) {
-  qcheck.map(edit_list_gen(pool_key(0), 4), fn(edits) {
-    Script(edits: edits, raise_at: None, reason: "boom")
-  })
+  qcheck.map2(
+    edit_list_gen([pool_key(0)], 4),
+    qcheck.bounded_int(0, 4),
+    fn(edits, raw_raise_at) {
+      let len = list.length(edits)
+      let raise_at = case raw_raise_at > len {
+        True -> len
+        False -> raw_raise_at
+      }
+      Script(edits: edits, raise_at: Some(raise_at), reason: "boom")
+    },
+  )
 }
 
 pub fn sentinel_gen() -> qcheck.Generator(Sentinel) {

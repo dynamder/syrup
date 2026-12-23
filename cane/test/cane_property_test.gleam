@@ -847,11 +847,11 @@ fn replay_event_table(
   })
 }
 
-fn observe_omega_none(
+fn omega_at_step(
   observations: List(model.StepObservation),
   target: InstanceName,
   step: Int,
-) -> Bool {
+) -> Result(Option(Resolution), Nil) {
   case
     list.find(observations, fn(obs) {
       let model.StepObservation(obs_step, obs_name, _, _) = obs
@@ -860,24 +860,9 @@ fn observe_omega_none(
   {
     Ok(obs) -> {
       let model.StepObservation(_, _, _, omega) = obs
-      case omega {
-        None -> True
-        Some(_) -> False
-      }
+      Ok(omega)
     }
-    Error(Nil) -> True
-  }
-}
-
-fn maybe_normalize_table(
-  table_value: Table,
-  observations: List(model.StepObservation),
-  target: InstanceName,
-  step: Int,
-) -> Table {
-  case observe_omega_none(observations, target, step) {
-    True -> dict.new()
-    False -> table_value
+    Error(Nil) -> Error(Nil)
   }
 }
 
@@ -1803,18 +1788,18 @@ fn step_once(
   before: state.State,
   move: Move,
   seed: Int,
-) -> #(state.State, List(Action)) {
+) -> #(state.State, List(Action), List(String)) {
   let ctx = ctx_for(before, 8, 8, seed)
-  let #(after, actions, _next_ctx) = step_checked(before, move, ctx)
+  let #(after, actions, next_ctx) = step_checked(before, move, ctx)
   ensure(
     invariant.violations(after) == [],
     prop_access,
     seed,
     "",
-    [],
+    next_ctx.trace,
     "step_once broke well-formedness",
   )
-  #(after, actions)
+  #(after, actions, next_ctx.trace)
 }
 
 fn fresh_component(
@@ -1837,21 +1822,24 @@ fn inserted_state(
   raw_name: String,
   component: Component,
   seed: Int,
-) -> state.State {
+) -> #(state.State, List(String)) {
   let target_raw = raw_name
-  let #(after, actions) = {
+  let #(after, actions, trace) = {
     let ctx = ctx_for(state.empty(), 8, 8, seed)
-    let #(next, actions, _ctx) =
+    let #(next, actions, next_ctx) =
       step_checked(
         state.empty(),
         ByRule(RInsert(name(target_raw), component)),
         ctx,
       )
-    #(next, actions)
+    #(next, actions, next_ctx.trace)
   }
   case actions {
-    [] -> after
-    _ -> panic as "fixture RInsert rejected"
+    [] -> #(after, trace)
+    _ ->
+      panic as {
+        "fixture RInsert rejected: actions=" <> describe_actions(actions)
+      }
   }
 }
 
@@ -1863,7 +1851,7 @@ fn expect_reject_and_unchanged(
   detail: String,
 ) -> Nil {
   let before_view = equiv.state_view(before)
-  let #(after, actions) = step_once(before, move, seed)
+  let #(after, actions, trace) = step_once(before, move, seed)
   case actions {
     [Reject(error)] ->
       ensure(
@@ -1871,7 +1859,7 @@ fn expect_reject_and_unchanged(
         prop_access,
         seed,
         "",
-        [],
+        trace,
         detail
           <> ": wrong error got="
           <> describe_kernel_error(error)
@@ -1883,7 +1871,7 @@ fn expect_reject_and_unchanged(
         prop_access,
         seed,
         "",
-        [],
+        trace,
         detail <> ": expected single Reject, got " <> describe_actions(actions),
       )
   }
@@ -1892,7 +1880,7 @@ fn expect_reject_and_unchanged(
     prop_access,
     seed,
     "",
-    [],
+    trace,
     detail <> ": rejected move changed state_view",
   )
 }
@@ -1947,16 +1935,16 @@ pub fn prop_access_and_legality_test() {
         let bad =
           ComponentCtor(deps: [], provides: keys(["ns/k0"]), effect: effect)
         let bad_name = name("bad")
-        let #(after_insert, _) =
+        let #(after_insert, _, _) =
           step_once(state.empty(), ByRule(RInsert(bad_name, bad)), seed)
-        let #(after_begin, actions_begin) =
+        let #(after_begin, actions_begin, trace_begin) =
           step_once(after_insert, ByRule(RBegin(bad_name)), seed)
         ensure(
           actions_begin == [],
           prop_access,
           seed,
           detail,
-          [],
+          trace_begin,
           "RBegin fixture rejected",
         )
         expect_reject_and_unchanged(
@@ -1973,7 +1961,7 @@ pub fn prop_access_and_legality_test() {
           fresh_component(comp_name, [], ["ns/k0"], [
             generator.Put("ns/k0", "v"),
           ])
-        let base = inserted_state(comp_name, component, seed)
+        let #(base, _trace) = inserted_state(comp_name, component, seed)
         expect_reject_and_unchanged(
           base,
           ByRule(RInsert(target, component)),
@@ -1985,17 +1973,17 @@ pub fn prop_access_and_legality_test() {
       generator.IllegalProviderConflictCase(retired) -> {
         let #(p_name, p_comp) =
           fresh_component("prov", [], ["ns/k0"], [generator.Put("ns/k0", "v")])
-        let base0 = inserted_state("prov", p_comp, seed)
+        let #(base0, _trace0) = inserted_state("prov", p_comp, seed)
         let base = case retired {
           True -> {
-            let #(after_retire, actions) =
+            let #(after_retire, actions, trace1) =
               step_once(base0, ByRule(RRetire(p_name)), seed)
             ensure(
               actions == [],
               prop_access,
               seed,
               detail,
-              [],
+              trace1,
               "retire fixture rejected",
             )
             after_retire
@@ -2017,7 +2005,7 @@ pub fn prop_access_and_legality_test() {
       generator.IllegalRemoveNotRetired -> {
         let #(target, component) =
           fresh_component("n", [], ["ns/k0"], [generator.Put("ns/k0", "v")])
-        let base = inserted_state("n", component, seed)
+        let #(base, _trace) = inserted_state("n", component, seed)
         expect_reject_and_unchanged(
           base,
           ByRule(RRemove(target)),
@@ -2029,11 +2017,27 @@ pub fn prop_access_and_legality_test() {
       generator.IllegalRemoveNotInactive -> {
         let #(target, component) =
           fresh_component("n", [], ["ns/k0"], [generator.Put("ns/k0", "v")])
-        let base0 = inserted_state("n", component, seed)
-        let #(base1, actions1) = step_once(base0, ByRule(RBegin(target)), seed)
-        ensure(actions1 == [], prop_access, seed, detail, [], "begin failed")
-        let #(base2, actions2) = step_once(base1, ByRule(RRetire(target)), seed)
-        ensure(actions2 == [], prop_access, seed, detail, [], "retire failed")
+        let #(base0, _trace0) = inserted_state("n", component, seed)
+        let #(base1, actions1, trace1) =
+          step_once(base0, ByRule(RBegin(target)), seed)
+        ensure(
+          actions1 == [],
+          prop_access,
+          seed,
+          detail,
+          trace1,
+          "begin failed",
+        )
+        let #(base2, actions2, trace2) =
+          step_once(base1, ByRule(RRetire(target)), seed)
+        ensure(
+          actions2 == [],
+          prop_access,
+          seed,
+          detail,
+          trace2,
+          "retire failed",
+        )
         expect_reject_and_unchanged(
           base2,
           ByRule(RRemove(target)),
@@ -2102,17 +2106,26 @@ pub fn prop_access_and_legality_test() {
       generator.IllegalRetireAgain -> {
         let #(target, component) =
           fresh_component("n", [], ["ns/k0"], [generator.Put("ns/k0", "v")])
-        let base0 = inserted_state("n", component, seed)
-        let #(base1, actions1) = step_once(base0, ByRule(RRetire(target)), seed)
-        ensure(actions1 == [], prop_access, seed, detail, [], "retire failed")
+        let #(base0, _trace0) = inserted_state("n", component, seed)
+        let #(base1, actions1, trace1) =
+          step_once(base0, ByRule(RRetire(target)), seed)
+        ensure(
+          actions1 == [],
+          prop_access,
+          seed,
+          detail,
+          trace1,
+          "retire failed",
+        )
         let view1 = equiv.state_view(base1)
-        let #(base2, actions2) = step_once(base1, ByRule(RRetire(target)), seed)
+        let #(base2, actions2, trace2) =
+          step_once(base1, ByRule(RRetire(target)), seed)
         ensure(
           actions2 == [],
           prop_access,
           seed,
           detail,
-          [],
+          trace2,
           "second retire must be accepted with no actions",
         )
         ensure(
@@ -2120,15 +2133,15 @@ pub fn prop_access_and_legality_test() {
           prop_access,
           seed,
           detail,
-          [],
+          trace2,
           "idempotent retire changed state",
         )
         ensure(
-          must_get(base2, target, prop_access, seed, detail, []).retired,
+          must_get(base2, target, prop_access, seed, detail, trace2).retired,
           prop_access,
           seed,
           detail,
-          [],
+          trace2,
           "retired flag missing after idempotent retire",
         )
       }
@@ -2155,7 +2168,7 @@ pub fn prop_access_and_legality_test() {
       generator.IllegalNonReloadingAdvance -> {
         let #(target, component) =
           fresh_component("n", [], ["ns/k0"], [generator.Put("ns/k0", "v")])
-        let base = inserted_state("n", component, seed)
+        let #(base, _trace) = inserted_state("n", component, seed)
         let good_update = case
           update.new(keys(["ns/k0"]), table([#("ns/k0", "v")]))
         {
@@ -2178,7 +2191,7 @@ pub fn prop_access_and_legality_test() {
       generator.IllegalNonReloadingFinish -> {
         let #(target, component) =
           fresh_component("n", [], ["ns/k0"], [generator.Put("ns/k0", "v")])
-        let base = inserted_state("n", component, seed)
+        let #(base, _trace) = inserted_state("n", component, seed)
         expect_reject_and_unchanged(
           base,
           ByRule(RFinish(target)),
@@ -2190,7 +2203,7 @@ pub fn prop_access_and_legality_test() {
       generator.IllegalNonReloadingDivert -> {
         let #(target, component) =
           fresh_component("n", [], ["ns/k0"], [generator.Put("ns/k0", "v")])
-        let base = inserted_state("n", component, seed)
+        let #(base, _trace) = inserted_state("n", component, seed)
         expect_reject_and_unchanged(
           base,
           ByRule(RDivert(target, None)),
@@ -2202,7 +2215,7 @@ pub fn prop_access_and_legality_test() {
       generator.IllegalNonReloadingDivertWithoutStep -> {
         let #(target, component) =
           fresh_component("n", [], ["ns/k0"], [generator.Put("ns/k0", "v")])
-        let base = inserted_state("n", component, seed)
+        let #(base, _trace) = inserted_state("n", component, seed)
         expect_reject_and_unchanged(
           base,
           ByRule(RDivertWithoutStep(target)),
@@ -2228,14 +2241,59 @@ pub fn prop_access_and_legality_test() {
               "service_key.new accepted invalid key " <> raw,
             )
         }
-        ensure(
-          equiv.state_view(state.empty()) == equiv.state_view(state.empty()),
-          prop_access,
-          seed,
-          detail,
-          [],
-          "empty state changed",
-        )
+        let script = generator.Script(edits: [], raise_at: None, reason: "")
+        let bad_provides =
+          generator.ComponentSpec(
+            name: "badkey",
+            deps: [],
+            provides: [raw],
+            script: script,
+          )
+        case generator.component_of(bad_provides) {
+          Error(generator.InvalidProvidedKey(found)) ->
+            ensure(
+              found == raw,
+              prop_access,
+              seed,
+              detail,
+              [],
+              "invalid provided key reported wrong raw value",
+            )
+          _ ->
+            fail(
+              prop_access,
+              seed,
+              detail,
+              [],
+              "component_of accepted invalid provided key " <> raw,
+            )
+        }
+        let bad_dep =
+          generator.ComponentSpec(
+            name: "badkey",
+            deps: [raw],
+            provides: [],
+            script: script,
+          )
+        case generator.component_of(bad_dep) {
+          Error(generator.InvalidDependencyKey(found)) ->
+            ensure(
+              found == raw,
+              prop_access,
+              seed,
+              detail,
+              [],
+              "invalid dependency key reported wrong raw value",
+            )
+          _ ->
+            fail(
+              prop_access,
+              seed,
+              detail,
+              [],
+              "component_of accepted invalid dependency key " <> raw,
+            )
+        }
       }
       generator.IllegalInvalidName(index) -> {
         let raws = ["", "$", "$0", "$99"]
@@ -2261,6 +2319,10 @@ pub fn prop_access_and_legality_test() {
 
 // ---- Property 2 and 4: Thm 68 / Cor 69 ----
 
+fn settle_budget(max_len: Int) -> Int {
+  max_int(32, fuel_for(8, max_len))
+}
+
 fn run_scenario_driver(
   scenario: generator.Scenario,
   pool: List(PoolEntry),
@@ -2273,8 +2335,8 @@ fn run_scenario_driver(
   let generator.Scenario(_, orchestration, max_len) = scenario
   let bound = instance_bound(scenario)
   let run0 = driver_run(state.empty(), bound, max_len, schedule, branch, seed)
-  let #(run1, refs) =
-    run_orch_with_interleave(
+  let #(run1, _refs) =
+    run_orch_settled(
       run0,
       pool,
       RefState(anon_names: []),
@@ -2283,15 +2345,11 @@ fn run_scenario_driver(
       seed,
       property_name,
       scenario_text,
-      1,
     )
-  let run2 =
-    retires_and_settle(run1, max_len, seed, property_name, scenario_text)
-  let _ = refs
-  run2
+  retires_and_settle(run1, max_len, seed, property_name, scenario_text)
 }
 
-fn run_orch_with_interleave(
+fn run_orch_settled(
   run: driver.Run,
   pool: List(PoolEntry),
   refs: RefState,
@@ -2300,22 +2358,18 @@ fn run_orch_with_interleave(
   seed: Int,
   property_name: String,
   scenario_text: String,
-  interleave: Int,
 ) -> #(driver.Run, RefState) {
   case steps {
     [] -> #(run, refs)
     [step, ..rest] -> {
-      let before_step = case step {
-        generator.RemoveSpec(_) ->
-          drive_lifecycle_to_settled(
-            run,
-            max_int(8, fuel_for(8, max_len)),
-            property_name,
-            seed,
-            scenario_text,
-          )
-        _ -> run
-      }
+      let before_step =
+        drive_lifecycle_to_settled(
+          run,
+          settle_budget(max_len),
+          property_name,
+          seed,
+          scenario_text,
+        )
       let #(after_step, refs1) =
         apply_orch_rule(
           before_step,
@@ -2326,16 +2380,16 @@ fn run_orch_with_interleave(
           seed,
           scenario_text,
         )
-      let after_micro =
-        drive_n_lifecycle(
+      let after_settle =
+        drive_lifecycle_to_settled(
           after_step,
-          interleave,
+          settle_budget(max_len),
           property_name,
           seed,
           scenario_text,
         )
-      run_orch_with_interleave(
-        after_micro,
+      run_orch_settled(
+        after_settle,
         pool,
         refs1,
         rest,
@@ -2343,44 +2397,54 @@ fn run_orch_with_interleave(
         seed,
         property_name,
         scenario_text,
-        interleave,
       )
     }
   }
 }
 
-fn drive_n_lifecycle(
+fn retire_roots_then_settle(
   run: driver.Run,
-  remaining: Int,
-  property_name: String,
+  scenario: generator.Scenario,
+  max_len: Int,
   seed: Int,
+  property_name: String,
   scenario_text: String,
 ) -> driver.Run {
-  case remaining <= 0 {
-    True -> run
-    False ->
-      case driver.next_lifecycle_move(run) {
-        None -> run
-        Some(move) -> {
-          let before = driver.run_state(run)
-          check_begin_precondition(
-            before,
-            move,
+  let names = sorted_instance_names(driver.run_state(run))
+  let retired =
+    list.fold(names, run, fn(current, target) {
+      case deps_of_name(scenario, target) {
+        [] -> {
+          let next = driver.run_apply(current, ByRule(RRetire(target)))
+          let instance =
+            must_get(
+              driver.run_state(next),
+              target,
+              property_name,
+              seed,
+              scenario_text,
+              driver.run_ctx(next).trace,
+            )
+          ensure(
+            instance.retired,
             property_name,
             seed,
             scenario_text,
-            driver.run_ctx(run).trace,
+            driver.run_ctx(next).trace,
+            "root retire did not set retired",
           )
-          drive_n_lifecycle(
-            driver.run_apply(run, move),
-            remaining - 1,
-            property_name,
-            seed,
-            scenario_text,
-          )
+          next
         }
+        _ -> current
       }
-  }
+    })
+  drive_lifecycle_to_settled(
+    retired,
+    settle_budget(max_len),
+    property_name,
+    seed,
+    scenario_text,
+  )
 }
 
 fn retires_and_settle(
@@ -2443,7 +2507,6 @@ fn compare_recovery_tables(
   scenario_text: String,
 ) -> Nil {
   let ctx = driver.run_ctx(run)
-  let observations = model.episode_tracker_observations(ctx.episodes)
   let entries = model.replay_entries(ctx.replay)
   let unloads = driver.run_unloads(run)
   let g_u =
@@ -2476,33 +2539,13 @@ fn compare_recovery_tables(
         }
       False -> actual_u
     }
-    let lhs =
-      maybe_normalize_table(
-        lhs_raw,
-        observations,
-        instance_name_value,
-        case check_unload_applied {
-          True -> unload_step
-          False -> unload_step - 1
-        },
-      )
     let base_b = table_in(tables_b, instance_name_value)
     let rhs_raw = case instance_name_value == target {
       True -> base_b
       False -> replay_event_table(base_b, instance_name_value, events)
     }
-    let rhs =
-      maybe_normalize_table(
-        rhs_raw,
-        observations,
-        instance_name_value,
-        case check_unload_applied {
-          True -> unload_step
-          False -> unload_step - 1
-        },
-      )
     ensure(
-      lhs == rhs,
+      lhs_raw == rhs_raw,
       property_name,
       seed,
       scenario_text,
@@ -2518,52 +2561,112 @@ fn compare_recovery_tables(
   })
 }
 
-pub fn prop_thm68_recovery_exact_test() {
-  for_seeds(prop68, generator.scenario_gen(), fn(seed, scenario) {
-    let scenario_text = describe_scenario(scenario)
-    let pool = build_pool(scenario, prop68, seed, scenario_text)
-    let run =
-      run_scenario_driver(
-        scenario,
-        pool,
-        generator.KernelOrder,
-        Land,
-        seed,
-        prop68,
-      )
-    let ctx = driver.run_ctx(run)
-    let closed =
-      list.filter(model.episode_tracker_episodes(ctx.episodes), fn(episode) {
-        let model.Episode(_, _, end_step) = episode
-        case end_step {
-          Some(_) -> True
-          None -> False
-        }
-      })
-    list.each(closed, fn(episode) {
-      let model.Episode(target, begin_step, end_step) = episode
+fn thm68_run(scenario: generator.Scenario, seed: Int) -> driver.Run {
+  let scenario_text = describe_scenario(scenario)
+  let pool = build_pool(scenario, prop68, seed, scenario_text)
+  run_scenario_driver(scenario, pool, generator.KernelOrder, Land, seed, prop68)
+}
+
+fn thm68_check_case(scenario: generator.Scenario, seed: Int) -> Nil {
+  let scenario_text = describe_scenario(scenario)
+  let run = thm68_run(scenario, seed)
+  let ctx = driver.run_ctx(run)
+  let closed =
+    list.filter(model.episode_tracker_episodes(ctx.episodes), fn(episode) {
+      let model.Episode(_, _, end_step) = episode
       case end_step {
-        Some(unload_step) ->
-          compare_recovery_tables(
-            run,
-            target,
-            begin_step,
-            unload_step,
-            False,
-            prop68,
-            seed,
-            scenario_text,
-          )
-        None -> Nil
+        Some(_) -> True
+        None -> False
       }
     })
+  list.each(closed, fn(episode) {
+    let model.Episode(target, begin_step, end_step) = episode
+    case end_step {
+      Some(unload_step) ->
+        compare_recovery_tables(
+          run,
+          target,
+          begin_step,
+          unload_step,
+          False,
+          prop68,
+          seed,
+          scenario_text,
+        )
+      None -> Nil
+    }
+  })
+  ensure(
+    derivation.is_settled(driver.run_state(run)),
+    prop68,
+    seed,
+    scenario_text,
+    ctx.trace,
+    "final state must be settled",
+  )
+}
+
+fn thm68_has_interleaving(run: driver.Run) -> Bool {
+  let ctx = driver.run_ctx(run)
+  let entries = model.replay_entries(ctx.replay)
+  let unloads = driver.run_unloads(run)
+  let closed =
+    list.filter(model.episode_tracker_episodes(ctx.episodes), fn(episode) {
+      let model.Episode(_, _, end_step) = episode
+      case end_step {
+        Some(_) -> True
+        None -> False
+      }
+    })
+  list.any(closed, fn(episode) {
+    let model.Episode(target, begin_step, end_step) = episode
+    case end_step {
+      Some(unload_step) -> {
+        let events =
+          collect_table_events_between(
+            entries,
+            unloads,
+            begin_step,
+            unload_step,
+          )
+        list.any(events, fn(item) {
+          let #(_, event) = item
+          case event {
+            TableUpdate(name, _) -> name != target
+            TableUnload(name, _) -> name != target
+          }
+        })
+      }
+      None -> False
+    }
+  })
+}
+
+pub fn prop_thm68_recovery_exact_test() {
+  let gen = generator.scenario_gen()
+  list.each([1, 42, 20_261_223], fn(seed) {
+    let config =
+      qcheck.default_config()
+      |> qcheck.with_seed(qcheck.seed(seed))
+      |> qcheck.with_test_count(300)
+    qcheck.run(config, gen, fn(scenario) { thm68_check_case(scenario, seed) })
+    let #(values, _seed_after) = qcheck.generate(gen, 300, qcheck.seed(seed))
+    let interleaved_cases =
+      list.fold(values, 0, fn(acc, scenario) {
+        let run = thm68_run(scenario, seed)
+        case thm68_has_interleaving(run) {
+          True -> acc + 1
+          False -> acc
+        }
+      })
     ensure(
-      derivation.is_settled(driver.run_state(run)),
+      interleaved_cases > 0,
       prop68,
       seed,
-      scenario_text,
-      ctx.trace,
-      "final state must be settled",
+      "",
+      [],
+      "no target episode with another instance table event; interleaved_cases="
+        <> int.to_string(interleaved_cases),
     )
   })
 }
@@ -2658,14 +2761,25 @@ pub fn prop_cor69_close_test() {
       let model.Episode(target, begin_step, end_step) = episode
       case end_step {
         Some(unload_step) -> {
-          ensure(
-            observe_omega_none(observations, target, unload_step),
-            prop69,
-            seed,
-            scenario_text,
-            ctx.trace,
-            "closed episode target is not Inactive (omega not discarded)",
-          )
+          case omega_at_step(observations, target, unload_step) {
+            Ok(None) -> Nil
+            Ok(Some(_)) ->
+              fail(
+                prop69,
+                seed,
+                scenario_text,
+                ctx.trace,
+                "closed episode target is not Inactive (omega not discarded)",
+              )
+            Error(Nil) ->
+              fail(
+                prop69,
+                seed,
+                scenario_text,
+                ctx.trace,
+                "missing observation for closed episode target",
+              )
+          }
           let closed_table = table_in(tables_at(run, unload_step), target)
           ensure(
             closed_table == dict.new(),
@@ -2736,9 +2850,19 @@ fn script_expected(
 
 pub fn prop_thm68_raise_at_k_test() {
   for_seeds(prop68_raise, generator.raise_script_gen(), fn(seed, script_base) {
-    let generator.Script(edits, _, reason) = script_base
-    let scenario_text =
-      "Script(edits=" <> describe_edits(edits) <> ",reason=" <> reason <> ")"
+    let generator.Script(edits, generated_raise_at, reason) = script_base
+    let scenario_text = describe_script(script_base)
+    ensure(
+      case generated_raise_at {
+        Some(at) -> at >= 0 && at <= list.length(edits)
+        None -> False
+      },
+      prop68_raise,
+      seed,
+      scenario_text,
+      [],
+      "raise_script_gen produced invalid raise_at",
+    )
     each_index(0, list.length(edits), fn(k) {
       let script_value =
         generator.Script(edits: edits, raise_at: Some(k), reason: reason)
@@ -3119,66 +3243,6 @@ fn deps_of_name(
   }
 }
 
-fn provides_of_name(
-  scenario: generator.Scenario,
-  target: InstanceName,
-) -> List(ServiceKey) {
-  let deps = deps_of_name(scenario, target)
-  let _ = deps
-  let generator.Scenario(components, orchestration, _) = scenario
-  let raw = instance_name.to_string(target)
-  let spec_name = case string.starts_with(raw, "$") {
-    False -> raw
-    True -> {
-      let index_text = string.drop_start(raw, 1)
-      let anon_specs =
-        list.filter_map(orchestration, fn(step) {
-          case step {
-            generator.InsertAnon(spec) -> Ok(spec)
-            _ -> Error(Nil)
-          }
-        })
-      let index = case int.parse(index_text) {
-        Ok(parsed) -> parsed
-        Error(_) -> -1
-      }
-      case list_at(anon_specs, index) {
-        Ok(spec) -> spec
-        Error(Nil) -> ""
-      }
-    }
-  }
-  case
-    list.find(components, fn(spec) {
-      let generator.ComponentSpec(name_raw, _, _, _) = spec
-      name_raw == spec_name
-    })
-  {
-    Ok(spec) -> {
-      let generator.ComponentSpec(_, _, provides, _) = spec
-      keys(provides)
-    }
-    Error(Nil) -> []
-  }
-}
-
-fn option_value(table_value: Table, k: ServiceKey) -> Option(ServiceValue) {
-  case dict.get(table_value, k) {
-    Ok(found) -> Some(found)
-    Error(Nil) -> None
-  }
-}
-
-fn acted_on_at(
-  acted_on: List(#(Int, InstanceName)),
-  step: Int,
-) -> Option(InstanceName) {
-  case list.find(acted_on, fn(entry) { entry.0 == step }) {
-    Ok(entry) -> Some(entry.1)
-    Error(Nil) -> None
-  }
-}
-
 fn observations_of_target(
   observations: List(model.StepObservation),
   target: InstanceName,
@@ -3212,6 +3276,24 @@ fn observation_steps_installed(
   })
 }
 
+fn find_provider_episode(
+  episodes: List(model.Episode),
+  provider: InstanceName,
+  step: Int,
+) -> Result(model.Episode, Nil) {
+  list.find(episodes, fn(episode) {
+    let model.Episode(ep_name, ep_begin, ep_end) = episode
+    case ep_name == provider && ep_begin <= step {
+      False -> False
+      True ->
+        case ep_end {
+          Some(finish) -> step <= finish
+          None -> True
+        }
+    }
+  })
+}
+
 fn provider_episode_containing(
   episodes: List(model.Episode),
   provider: InstanceName,
@@ -3220,19 +3302,7 @@ fn provider_episode_containing(
   seed: Int,
   scenario_text: String,
 ) -> model.Episode {
-  case
-    list.find(episodes, fn(episode) {
-      let model.Episode(ep_name, ep_begin, ep_end) = episode
-      case ep_name == provider && ep_begin <= step {
-        False -> False
-        True ->
-          case ep_end {
-            Some(finish) -> step <= finish
-            None -> True
-          }
-      }
-    })
-  {
+  case find_provider_episode(episodes, provider, step) {
     Ok(episode) -> episode
     Error(Nil) ->
       fail(
@@ -3248,189 +3318,237 @@ fn provider_episode_containing(
   }
 }
 
-pub fn prop_thm70_ordering_test() {
-  for_seeds(prop70, generator.scenario_gen(), fn(seed, scenario) {
-    let scenario_text = describe_scenario(scenario)
-    let pool = build_pool(scenario, prop70, seed, scenario_text)
-    let run =
-      run_scenario_driver(
-        scenario,
-        pool,
-        generator.KernelOrder,
-        Land,
-        seed,
-        prop70,
-      )
-    let ctx = driver.run_ctx(run)
-    let episodes = model.episode_tracker_episodes(ctx.episodes)
-    let observations = model.episode_tracker_observations(ctx.episodes)
-    let tables_history = driver.run_table_history(run)
-    let acted_on = driver.run_acted_on(run)
-    let _ = tables_history
-    list.each(episodes, fn(consumer_episode) {
-      let model.Episode(consumer, begin_step, end_step) = consumer_episode
-      let deps = deps_of_name(scenario, consumer)
-      let omega_opt = target_at_begin(observations, consumer, begin_step)
-      case omega_opt {
-        None -> Nil
-        Some(omega) -> {
-          let installed_steps =
-            observation_steps_installed(
-              observations,
-              consumer,
-              begin_step,
-              end_step,
+fn run_thm70_scenario(scenario: generator.Scenario, seed: Int) -> driver.Run {
+  let scenario_text = describe_scenario(scenario)
+  let pool = build_pool(scenario, prop70, seed, scenario_text)
+  let generator.Scenario(_, orchestration, max_len) = scenario
+  let bound = instance_bound(scenario)
+  let run0 =
+    driver_run(state.empty(), bound, max_len, generator.KernelOrder, Land, seed)
+  let #(run1, _refs) =
+    run_orch_settled(
+      run0,
+      pool,
+      RefState(anon_names: []),
+      orchestration,
+      max_len,
+      seed,
+      prop70,
+      scenario_text,
+    )
+  retire_roots_then_settle(run1, scenario, max_len, seed, prop70, scenario_text)
+}
+
+fn thm70_check_case(scenario: generator.Scenario, seed: Int) -> Nil {
+  let scenario_text = describe_scenario(scenario)
+  let run = run_thm70_scenario(scenario, seed)
+  let ctx = driver.run_ctx(run)
+  let episodes = model.episode_tracker_episodes(ctx.episodes)
+  let observations = model.episode_tracker_observations(ctx.episodes)
+  list.each(episodes, fn(consumer_episode) {
+    let model.Episode(consumer, begin_step, end_step) = consumer_episode
+    case deps_of_name(scenario, consumer) {
+      [] -> Nil
+      deps -> {
+        let omega = case target_at_begin(observations, consumer, begin_step) {
+          Some(omega) -> omega
+          None ->
+            fail(
+              prop70,
+              seed,
+              scenario_text,
+              ctx.trace,
+              "consumer episode begin observation missing omega",
             )
+        }
+        let installed_steps =
+          observation_steps_installed(
+            observations,
+            consumer,
+            begin_step,
+            end_step,
+          )
+        ensure(
+          installed_steps != [],
+          prop70,
+          seed,
+          scenario_text,
+          ctx.trace,
+          "consumer episode has no installed observations",
+        )
+        list.each(deps, fn(k) {
+          let provider = case dict.get(omega, k) {
+            Ok(provider) -> provider
+            Error(Nil) ->
+              fail(
+                prop70,
+                seed,
+                scenario_text,
+                ctx.trace,
+                "consumer omega lacks dependency key "
+                  <> service_key.to_string(k),
+              )
+          }
           ensure(
-            installed_steps != [],
+            provider != consumer,
             prop70,
             seed,
             scenario_text,
             ctx.trace,
-            "consumer episode has no installed observations",
+            "consumer resolves dependency to itself",
           )
-          list.each(deps, fn(k) {
-            case dict.get(omega, k) {
-              Error(Nil) -> Nil
-              Ok(provider) ->
-                case provider == consumer {
-                  True -> Nil
-                  False -> {
-                    let provider_ep =
-                      provider_episode_containing(
-                        episodes,
-                        provider,
-                        begin_step,
-                        prop70,
-                        seed,
-                        scenario_text,
-                      )
-                    let model.Episode(_, provider_begin, provider_end) =
-                      provider_ep
-                    ensure(
-                      provider_begin < begin_step,
-                      prop70,
-                      seed,
-                      scenario_text,
-                      ctx.trace,
-                      "provider episode does not begin before consumer episode",
-                    )
-                    case end_step, provider_end {
-                      Some(consumer_finish), Some(provider_finish) ->
-                        ensure(
-                          consumer_finish < provider_finish,
-                          prop70,
-                          seed,
-                          scenario_text,
-                          ctx.trace,
-                          "provider episode closes before consumer episode",
-                        )
-                      Some(_), None ->
-                        fail(
-                          prop70,
-                          seed,
-                          scenario_text,
-                          ctx.trace,
-                          "provider episode open after consumer closed",
-                        )
-                      None, Some(_) ->
-                        fail(
-                          prop70,
-                          seed,
-                          scenario_text,
-                          ctx.trace,
-                          "provider episode closed while consumer episode open",
-                        )
-                      None, None -> Nil
-                    }
-                    list.each(installed_steps, fn(t) {
-                      let obs_omega = target_at_begin(observations, consumer, t)
-                      case obs_omega {
-                        None ->
-                          fail(
-                            prop70,
-                            seed,
-                            scenario_text,
-                            ctx.trace,
-                            "installed consumer observation missing omega",
-                          )
-                        Some(observed) ->
-                          ensure(
-                            dict.get(observed, k) == Ok(provider),
-                            prop70,
-                            seed,
-                            scenario_text,
-                            ctx.trace,
-                            "consumer omega changed within episode",
-                          )
-                      }
-                      let provider_table = table_in(tables_at(run, t), provider)
-                      ensure(
-                        dict.has_key(provider_table, k),
-                        prop70,
-                        seed,
-                        scenario_text,
-                        ctx.trace,
-                        "provider table lacks dependency key during consumer episode",
-                      )
-                    })
-                    let complete_steps =
-                      list.append(installed_steps, [
-                        case end_step {
-                          Some(finish) -> finish
-                          None ->
-                            case list.reverse(installed_steps) {
-                              [last, ..] -> last
-                              [] -> begin_step
-                            }
-                        },
-                      ])
-                    list.each(complete_steps, fn(t) {
-                      case t <= begin_step {
-                        True -> Nil
-                        False -> {
-                          let prev_table =
-                            table_in(tables_at(run, t - 1), provider)
-                          let curr_table = table_in(tables_at(run, t), provider)
-                          let before_val = option_value(prev_table, k)
-                          let after_val = option_value(curr_table, k)
-                          case before_val == after_val {
-                            True -> Nil
-                            False ->
-                              case acted_on_at(acted_on, t) {
-                                Some(actor) ->
-                                  ensure(
-                                    actor == provider,
-                                    prop70,
-                                    seed,
-                                    scenario_text,
-                                    ctx.trace,
-                                    "provider key changed by non-provider step "
-                                      <> instance_name.to_string(actor),
-                                  )
-                                None ->
-                                  fail(
-                                    prop70,
-                                    seed,
-                                    scenario_text,
-                                    ctx.trace,
-                                    "provider key changed without acted_on record",
-                                  )
-                              }
-                          }
-                        }
-                      }
-                    })
-                    let provider_keys = provides_of_name(scenario, provider)
-                    let _ = provider_keys
-                    Nil
-                  }
-                }
+          let provider_episode =
+            provider_episode_containing(
+              episodes,
+              provider,
+              begin_step,
+              prop70,
+              seed,
+              scenario_text,
+            )
+          let model.Episode(_, provider_begin, provider_end) = provider_episode
+          ensure(
+            provider_begin < begin_step,
+            prop70,
+            seed,
+            scenario_text,
+            ctx.trace,
+            "provider episode does not begin before consumer episode",
+          )
+          case provider_end {
+            Some(provider_finish) ->
+              case end_step {
+                Some(consumer_finish) ->
+                  ensure(
+                    consumer_finish < provider_finish,
+                    prop70,
+                    seed,
+                    scenario_text,
+                    ctx.trace,
+                    "provider episode closes before consumer episode",
+                  )
+                None ->
+                  fail(
+                    prop70,
+                    seed,
+                    scenario_text,
+                    ctx.trace,
+                    "provider episode closed while consumer episode open",
+                  )
+              }
+            None -> Nil
+          }
+          let provider_table_at_begin =
+            table_in(tables_at(run, begin_step), provider)
+          list.each(installed_steps, fn(t) {
+            case target_at_begin(observations, consumer, t) {
+              None ->
+                fail(
+                  prop70,
+                  seed,
+                  scenario_text,
+                  ctx.trace,
+                  "installed consumer observation missing omega",
+                )
+              Some(observed) ->
+                ensure(
+                  dict.get(observed, k) == Ok(provider),
+                  prop70,
+                  seed,
+                  scenario_text,
+                  ctx.trace,
+                  "consumer omega changed within episode",
+                )
             }
+            let provider_table = table_in(tables_at(run, t), provider)
+            ensure(
+              dict.has_key(provider_table, k),
+              prop70,
+              seed,
+              scenario_text,
+              ctx.trace,
+              "provider table lacks dependency key during consumer episode",
+            )
+            ensure(
+              provider_table == provider_table_at_begin,
+              prop70,
+              seed,
+              scenario_text,
+              ctx.trace,
+              "provider table changed during consumer episode",
+            )
           })
-        }
+        })
       }
-    })
+    }
+  })
+}
+
+fn thm70_has_nesting(run: driver.Run, scenario: generator.Scenario) -> Bool {
+  let ctx = driver.run_ctx(run)
+  let episodes = model.episode_tracker_episodes(ctx.episodes)
+  let observations = model.episode_tracker_observations(ctx.episodes)
+  list.any(episodes, fn(consumer_episode) {
+    let model.Episode(consumer, begin_step, end_step) = consumer_episode
+    case end_step {
+      Some(consumer_finish) ->
+        case target_at_begin(observations, consumer, begin_step) {
+          None -> False
+          Some(omega) ->
+            list.any(deps_of_name(scenario, consumer), fn(k) {
+              case dict.get(omega, k) {
+                Ok(provider) ->
+                  provider != consumer
+                  && case
+                    find_provider_episode(episodes, provider, begin_step)
+                  {
+                    Ok(provider_episode) -> {
+                      let model.Episode(_, provider_begin, provider_end) =
+                        provider_episode
+                      case provider_end {
+                        Some(provider_finish) ->
+                          provider_begin < begin_step
+                          && consumer_finish < provider_finish
+                        None -> False
+                      }
+                    }
+                    Error(Nil) -> False
+                  }
+                Error(Nil) -> False
+              }
+            })
+        }
+      None -> False
+    }
+  })
+}
+
+pub fn prop_thm70_ordering_test() {
+  let gen = generator.scenario_gen()
+  list.each([1, 42, 20_261_223], fn(seed) {
+    let config =
+      qcheck.default_config()
+      |> qcheck.with_seed(qcheck.seed(seed))
+      |> qcheck.with_test_count(300)
+    qcheck.run(config, gen, fn(scenario) { thm70_check_case(scenario, seed) })
+    let #(values, _seed_after) = qcheck.generate(gen, 300, qcheck.seed(seed))
+    let nested_cases =
+      list.fold(values, 0, fn(acc, scenario) {
+        let run = run_thm70_scenario(scenario, seed)
+        case thm70_has_nesting(run, scenario) {
+          True -> acc + 1
+          False -> acc
+        }
+      })
+    ensure(
+      nested_cases > 0,
+      prop70,
+      seed,
+      "",
+      [],
+      "no consumer episode nested in provider episode; nested_cases="
+        <> int.to_string(nested_cases),
+    )
   })
 }
 
@@ -4478,7 +4596,7 @@ fn count_changes(items: List(Option(Resolution))) -> Int {
 pub fn prop_thm73_progress_termination_test() {
   let gen =
     qcheck.map2(
-      generator.scenario_gen(),
+      generator.pool_scenario_gen(),
       qcheck.fixed_length_list_from(qcheck.bool(), 3),
       fn(scenario, retire_flags) { #(scenario, retire_flags) },
     )
@@ -4531,13 +4649,43 @@ pub fn prop_thm73_progress_termination_test() {
       )
     let setup_run1 =
       list.fold(pool, setup_run0, fn(run, entry) {
-        driver.run_apply(run, ByRule(RInsert(entry.name, entry.component)))
+        let next =
+          driver.run_apply(run, ByRule(RInsert(entry.name, entry.component)))
+        ensure(
+          has_instance(driver.run_state(next), entry.name),
+          prop73,
+          seed,
+          scenario_text,
+          driver.run_ctx(next).trace,
+          "setup RInsert effect missing",
+        )
+        next
       })
     let setup_run2 =
       list.fold(list.zip(pool, retire_flags), setup_run1, fn(run, pair) {
         let #(entry, retire) = pair
         case retire {
-          True -> driver.run_apply(run, ByRule(RRetire(entry.name)))
+          True -> {
+            let next = driver.run_apply(run, ByRule(RRetire(entry.name)))
+            let instance =
+              must_get(
+                driver.run_state(next),
+                entry.name,
+                prop73,
+                seed,
+                scenario_text,
+                driver.run_ctx(next).trace,
+              )
+            ensure(
+              instance.retired,
+              prop73,
+              seed,
+              scenario_text,
+              driver.run_ctx(next).trace,
+              "setup RRetire effect missing",
+            )
+            next
+          }
           False -> run
         }
       })
@@ -4609,144 +4757,186 @@ fn drive_until_settled_checked(
   drive_lifecycle_to_settled(run, remaining, property_name, seed, scenario_text)
 }
 
+fn trace_occurrences(trace: List(String), needle: String) -> Int {
+  let segments = list.flat_map(trace, fn(entry) { string.split(entry, needle) })
+  case segments {
+    [] -> 0
+    _ -> list.length(segments) - 1
+  }
+}
+
+fn thm80_check_case(scenario: generator.Scenario, seed: Int) -> #(Int, Int) {
+  let scenario_text = describe_scenario(scenario)
+  let pool = build_pool(scenario, prop80, seed, scenario_text)
+  let generator.Scenario(_, orchestration, max_len) = scenario
+  let bound = instance_bound(scenario)
+  let run1_0 =
+    driver_run(state.empty(), bound, max_len, generator.KernelOrder, Land, seed)
+  let run2_0 =
+    driver_run(
+      state.empty(),
+      bound,
+      max_len,
+      generator.ReversePhases,
+      Abort,
+      seed,
+    )
+  let run3_0 =
+    driver_run(
+      state.empty(),
+      bound,
+      max_len,
+      generator.KernelOrder,
+      Abort,
+      seed,
+    )
+  let refs0 = RefState(anon_names: [])
+  let #(run1, run2, run3, refs1, refs2, refs3) =
+    thm80_orch_loop(
+      run1_0,
+      run2_0,
+      run3_0,
+      pool,
+      refs0,
+      refs0,
+      refs0,
+      orchestration,
+      max_len,
+      seed,
+      scenario_text,
+    )
+  let refs1_names = case refs1 {
+    RefState(names) -> names
+  }
+  let refs2_names = case refs2 {
+    RefState(names) -> names
+  }
+  let refs3_names = case refs3 {
+    RefState(names) -> names
+  }
+  ensure(
+    refs1_names == refs2_names && refs2_names == refs3_names,
+    prop80,
+    seed,
+    scenario_text,
+    [],
+    "anonymous names differ between runs",
+  )
+  let settled1 =
+    drive_until_settled_checked(
+      run1,
+      max_int(16, fuel_for(8, max_len)),
+      prop80,
+      seed,
+      scenario_text,
+    )
+  let settled2 =
+    drive_until_settled_checked(
+      run2,
+      max_int(16, fuel_for(8, max_len)),
+      prop80,
+      seed,
+      scenario_text,
+    )
+  let settled3 =
+    drive_until_settled_checked(
+      run3,
+      max_int(16, fuel_for(8, max_len)),
+      prop80,
+      seed,
+      scenario_text,
+    )
+  let s1 = driver.run_state(settled1)
+  let s2 = driver.run_state(settled2)
+  let s3 = driver.run_state(settled3)
+  ensure(
+    derivation.is_settled(s1)
+      && derivation.is_settled(s2)
+      && derivation.is_settled(s3),
+    prop80,
+    seed,
+    scenario_text,
+    driver.run_ctx(settled1).trace,
+    "final states not settled",
+  )
+  let depth = max_len + 1
+  ensure(
+    equiv.states_equiv(s1, s2, iterator.next, depth),
+    prop80,
+    seed,
+    scenario_text,
+    driver.run_ctx(settled1).trace,
+    "run1 and run2 final states differ",
+  )
+  ensure(
+    equiv.states_equiv(s1, s3, iterator.next, depth),
+    prop80,
+    seed,
+    scenario_text,
+    driver.run_ctx(settled1).trace,
+    "run1 and run3 final states differ",
+  )
+  ensure(
+    equiv.states_equiv(s2, s3, iterator.next, depth),
+    prop80,
+    seed,
+    scenario_text,
+    driver.run_ctx(settled1).trace,
+    "run2 and run3 final states differ",
+  )
+  list.each([s1, s2, s3], fn(final_state) {
+    ensure(
+      active_names(final_state) == model.support_set(final_state),
+      prop80,
+      seed,
+      scenario_text,
+      driver.run_ctx(settled1).trace,
+      "Active set differs from support set",
+    )
+  })
+
+  let land_diverts =
+    trace_occurrences(driver.run_ctx(settled1).trace, "divert_land(")
+  let abort_diverts =
+    trace_occurrences(driver.run_ctx(settled2).trace, "divert_without_step(")
+  #(land_diverts, abort_diverts)
+}
+
 pub fn prop_thm80_confluence_test() {
-  for_seeds(prop80, generator.total_scenario_gen(), fn(seed, scenario) {
-    let scenario_text = describe_scenario(scenario)
-    let pool = build_pool(scenario, prop80, seed, scenario_text)
-    let generator.Scenario(_, orchestration, max_len) = scenario
-    let bound = instance_bound(scenario)
-    let run1_0 =
-      driver_run(
-        state.empty(),
-        bound,
-        max_len,
-        generator.KernelOrder,
-        Land,
-        seed,
-      )
-    let run2_0 =
-      driver_run(
-        state.empty(),
-        bound,
-        max_len,
-        generator.ReversePhases,
-        Abort,
-        seed,
-      )
-    let run3_0 =
-      driver_run(
-        state.empty(),
-        bound,
-        max_len,
-        generator.KernelOrder,
-        Abort,
-        seed,
-      )
-    let refs0 = RefState(anon_names: [])
-    let #(run1, run2, run3, refs1, refs2, refs3) =
-      thm80_orch_loop(
-        run1_0,
-        run2_0,
-        run3_0,
-        pool,
-        refs0,
-        refs0,
-        refs0,
-        orchestration,
-        max_len,
-        seed,
-        scenario_text,
-      )
-    let _ = list.length([refs1, refs2, refs3])
-    let refs1_names = case refs1 {
-      RefState(names) -> names
-    }
-    let refs2_names = case refs2 {
-      RefState(names) -> names
-    }
-    let refs3_names = case refs3 {
-      RefState(names) -> names
-    }
-    ensure(
-      refs1_names == refs2_names && refs2_names == refs3_names,
-      prop80,
-      seed,
-      scenario_text,
-      [],
-      "anonymous names differ between runs",
-    )
-    let settled1 =
-      drive_until_settled_checked(
-        run1,
-        max_int(16, fuel_for(8, max_len)),
-        prop80,
-        seed,
-        scenario_text,
-      )
-    let settled2 =
-      drive_until_settled_checked(
-        run2,
-        max_int(16, fuel_for(8, max_len)),
-        prop80,
-        seed,
-        scenario_text,
-      )
-    let settled3 =
-      drive_until_settled_checked(
-        run3,
-        max_int(16, fuel_for(8, max_len)),
-        prop80,
-        seed,
-        scenario_text,
-      )
-    let s1 = driver.run_state(settled1)
-    let s2 = driver.run_state(settled2)
-    let s3 = driver.run_state(settled3)
-    ensure(
-      derivation.is_settled(s1)
-        && derivation.is_settled(s2)
-        && derivation.is_settled(s3),
-      prop80,
-      seed,
-      scenario_text,
-      driver.run_ctx(settled1).trace,
-      "final states not settled",
-    )
-    let depth = max_len + 1
-    ensure(
-      equiv.states_equiv(s1, s2, iterator.next, depth),
-      prop80,
-      seed,
-      scenario_text,
-      driver.run_ctx(settled1).trace,
-      "run1 and run2 final states differ",
-    )
-    ensure(
-      equiv.states_equiv(s1, s3, iterator.next, depth),
-      prop80,
-      seed,
-      scenario_text,
-      driver.run_ctx(settled1).trace,
-      "run1 and run3 final states differ",
-    )
-    ensure(
-      equiv.states_equiv(s2, s3, iterator.next, depth),
-      prop80,
-      seed,
-      scenario_text,
-      driver.run_ctx(settled1).trace,
-      "run2 and run3 final states differ",
-    )
-    list.each([s1, s2, s3], fn(final_state) {
-      ensure(
-        active_names(final_state) == model.support_set(final_state),
-        prop80,
-        seed,
-        scenario_text,
-        driver.run_ctx(settled1).trace,
-        "Active set differs from support set",
-      )
+  let gen = generator.total_scenario_gen()
+  list.each([1, 42, 20_261_223], fn(seed) {
+    let config =
+      qcheck.default_config()
+      |> qcheck.with_seed(qcheck.seed(seed))
+      |> qcheck.with_test_count(300)
+    qcheck.run(config, gen, fn(scenario) {
+      let _ = thm80_check_case(scenario, seed)
+      Nil
     })
+    let #(values, _seed_after) = qcheck.generate(gen, 300, qcheck.seed(seed))
+    let #(land_total, abort_total) =
+      list.fold(values, #(0, 0), fn(acc, scenario) {
+        let #(land_diverts, abort_diverts) = thm80_check_case(scenario, seed)
+        #(acc.0 + land_diverts, acc.1 + abort_diverts)
+      })
+    ensure(
+      land_total > 0,
+      prop80,
+      seed,
+      "",
+      [],
+      "no Land RDivert(_, Some(_)) observed; land_diverts="
+        <> int.to_string(land_total),
+    )
+    ensure(
+      abort_total > 0,
+      prop80,
+      seed,
+      "",
+      [],
+      "no Abort RDivertWithoutStep(_) observed; abort_diverts="
+        <> int.to_string(abort_total),
+    )
   })
 }
 
