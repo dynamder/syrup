@@ -761,16 +761,23 @@ fn apply_orch_event(
   }
 }
 
-fn tables_at(run: driver.Run, step: Int) -> Dict(InstanceName, Table) {
-  case step <= 0 {
-    True -> dict.new()
-    False ->
-      case
-        list.find(driver.run_table_history(run), fn(entry) { entry.0 == step })
-      {
-        Ok(entry) -> entry.1
-        Error(Nil) -> dict.new()
-      }
+fn tables_at(
+  run: driver.Run,
+  step: Int,
+  property_name: String,
+  seed: Int,
+  scenario_text: String,
+) -> Dict(InstanceName, Table) {
+  case list.find(driver.run_table_history(run), fn(entry) { entry.0 == step }) {
+    Ok(entry) -> entry.1
+    Error(Nil) ->
+      fail(
+        property_name,
+        seed,
+        scenario_text,
+        driver.run_ctx(run).trace,
+        "missing table snapshot at step " <> int.to_string(step),
+      )
   }
 }
 
@@ -2519,10 +2526,10 @@ fn compare_recovery_tables(
       seed,
       scenario_text,
     )
-  let tables_b = tables_at(run, begin_step)
+  let tables_b = tables_at(run, begin_step, property_name, seed, scenario_text)
   let tables_u = case check_unload_applied {
-    False -> tables_at(run, unload_step - 1)
-    True -> tables_at(run, unload_step)
+    False -> tables_at(run, unload_step - 1, property_name, seed, scenario_text)
+    True -> tables_at(run, unload_step, property_name, seed, scenario_text)
   }
   let events_end = unload_step
   let events =
@@ -2781,7 +2788,11 @@ pub fn prop_cor69_close_test() {
                 "missing observation for closed episode target",
               )
           }
-          let closed_table = table_in(tables_at(run, unload_step), target)
+          let closed_table =
+            table_in(
+              tables_at(run, unload_step, prop69, seed, scenario_text),
+              target,
+            )
           ensure(
             closed_table == dict.new(),
             prop69,
@@ -3440,7 +3451,10 @@ fn thm70_check_case(scenario: generator.Scenario, seed: Int) -> Nil {
             None -> Nil
           }
           let provider_table_at_begin =
-            table_in(tables_at(run, begin_step), provider)
+            table_in(
+              tables_at(run, begin_step, prop70, seed, scenario_text),
+              provider,
+            )
           list.each(installed_steps, fn(t) {
             case target_at_begin(observations, consumer, t) {
               None ->
@@ -3461,7 +3475,8 @@ fn thm70_check_case(scenario: generator.Scenario, seed: Int) -> Nil {
                   "consumer omega changed within episode",
                 )
             }
-            let provider_table = table_in(tables_at(run, t), provider)
+            let provider_table =
+              table_in(tables_at(run, t, prop70, seed, scenario_text), provider)
             ensure(
               dict.has_key(provider_table, k),
               prop70,
@@ -5194,6 +5209,14 @@ fn confine_probe(
   #(step, projection)
 }
 
+fn confine_has_extra_keys(input: ConfineInput) -> Bool {
+  !list.is_empty(confine_extra_entries(
+    input.extra_flags,
+    confine_extra_pool,
+    "extra_base",
+  ))
+}
+
 fn describe_confine_input(input: ConfineInput) -> String {
   "ConfineInput(dep_flags=["
   <> string.join(list.map(input.dep_flags, bool_string), ",")
@@ -5344,6 +5367,13 @@ pub fn prop_reads_confined_to_declared_deps_test() {
           True -> acc
         }
       })
+    let extra_cases =
+      list.fold(cases, 0, fn(acc, input) {
+        case confine_has_extra_keys(input) {
+          True -> acc + 1
+          False -> acc
+        }
+      })
     ensure(
       read_cases > 0,
       prop_reads,
@@ -5351,6 +5381,14 @@ pub fn prop_reads_confined_to_declared_deps_test() {
       "",
       [],
       "no generated case read a dependency value; read_cases=0",
+    )
+    ensure(
+      extra_cases > 0,
+      prop_reads,
+      seed,
+      "",
+      [],
+      "no generated case varied non-dependency keys; extra_cases=0",
     )
   })
 }
