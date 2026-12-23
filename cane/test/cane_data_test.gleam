@@ -42,7 +42,7 @@ fn resolution(entries: List(#(String, String))) -> table.Resolution {
 }
 
 fn context_for(owner: instance_name.InstanceName) -> context.Context {
-  context.new(owner, bindings.empty(keys(["ns/a"])), dict.new())
+  context.new(owner, bindings.empty(keys(["ns/a"])), dict.new(), dict.new())
 }
 
 pub fn table_sorted_keys_test() {
@@ -94,7 +94,7 @@ pub fn context_accessors_test() {
   let owner = name("ctx")
   let b = bindings.empty(keys(["ns/a"]))
   let r = resolution([#("ns/a", "prov")])
-  let ctx = context.new(owner, b, r)
+  let ctx = context.new(owner, b, r, dict.new())
   assert context.name(ctx) == owner
   assert bindings.provides(context.bindings(ctx)) == keys(["ns/a"])
   assert bindings.table(context.bindings(ctx)) == dict.new()

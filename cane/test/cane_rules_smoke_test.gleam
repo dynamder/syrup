@@ -248,7 +248,7 @@ pub fn insert_success_and_failures_test() {
   assert inst.outcome == None
   assert bindings.table(inst.bindings) == dict.new()
   assert bindings.provides(inst.bindings) == keys(["ns/a", "ns/b"])
-  let ctx = context.new(name("p"), inst.bindings, dict.new())
+  let ctx = context.new(name("p"), inst.bindings, dict.new(), dict.new())
   assert iterator.next(inst.effect, ctx) == None
 
   assert expect_error(rules.insert(

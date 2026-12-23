@@ -1,5 +1,6 @@
 import cane/bindings
 import cane/context.{type Context}
+import cane/derivation
 import cane/instance.{
   type Instance, type Lifecycle, type Parent, Active, Inactive, Reloading,
   Unloading,
@@ -156,41 +157,44 @@ pub fn states_equiv(a: State, b: State, probe: Probe, depth: Int) -> Bool {
       list.all(view_a.instances, fn(entry) {
         let name = entry.0
         case dict.get(a.instances, name), dict.get(b.instances, name) {
-          Ok(instance_a), Ok(instance_b) -> {
-            let ctx =
-              context.new(
+          Ok(instance_a), Ok(instance_b) ->
+            case
+              derivation.context_for(
+                a,
                 name,
-                instance_a.bindings,
                 observation_resolution(instance_a.state),
               )
-            case
-              compare_iterator(
-                instance_a.effect,
-                instance_b.effect,
-                name,
-                ctx,
-                probe,
-                depth,
-              )
             {
-              False -> False
-              True ->
-                case instance_a.state, instance_b.state {
-                  Reloading(left_remaining, _, _),
-                    Reloading(right_remaining, _, _)
-                  ->
-                    compare_iterator(
-                      left_remaining,
-                      right_remaining,
-                      name,
-                      ctx,
-                      probe,
-                      depth,
-                    )
-                  _, _ -> True
+              Error(_) -> False
+              Ok(ctx) ->
+                case
+                  compare_iterator(
+                    instance_a.effect,
+                    instance_b.effect,
+                    name,
+                    ctx,
+                    probe,
+                    depth,
+                  )
+                {
+                  False -> False
+                  True ->
+                    case instance_a.state, instance_b.state {
+                      Reloading(left_remaining, _, _),
+                        Reloading(right_remaining, _, _)
+                      ->
+                        compare_iterator(
+                          left_remaining,
+                          right_remaining,
+                          name,
+                          ctx,
+                          probe,
+                          depth,
+                        )
+                      _, _ -> True
+                    }
                 }
             }
-          }
           _, _ -> False
         }
       })

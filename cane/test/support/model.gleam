@@ -1125,8 +1125,8 @@ pub fn state_obs(state: State, probe: equiv.Probe, depth: Int) -> StateObs {
     instances: list.map(view.instances, fn(entry) {
       let name = entry.0
       let assert Ok(instance) = dict.get(state.instances, name)
-      let ctx =
-        context.new(name, instance.bindings, context_resolution(instance.state))
+      let assert Ok(ctx) =
+        derivation.context_for(state, name, context_resolution(instance.state))
       let remaining = case instance.state {
         Reloading(iterator, _, _) ->
           Some(iterator_obs(iterator, name, ctx, probe, depth))

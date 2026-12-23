@@ -1,6 +1,5 @@
 import cane/action.{type Action, Reject}
 import cane/bindings
-import cane/context
 import cane/derivation
 import cane/event.{type Event, Insert, InsertAnonymous, Remove, Retire}
 import cane/instance.{type Instance, Active, Inactive, Reloading, Unloading}
@@ -211,14 +210,14 @@ fn find_begin(state: State, names: List(InstanceName)) -> Option(Move) {
 fn probe_move(
   state: State,
   name: InstanceName,
-  instance: Instance,
+  _instance: Instance,
   remaining: Iterator,
   omega: Resolution,
   branch: DivertBranch,
 ) -> Rule {
   case target_equals_omega(state, name, omega) {
     True -> {
-      let ctx = context.new(name, instance.bindings, omega)
+      let assert Ok(ctx) = derivation.context_for(state, name, omega)
       case iterator.next(remaining, ctx) {
         None -> RFinish(name)
         Some(Yield(recorded_update, undo, next)) ->
@@ -230,7 +229,7 @@ fn probe_move(
       case branch {
         Abort -> RDivertWithoutStep(name)
         Land -> {
-          let ctx = context.new(name, instance.bindings, omega)
+          let assert Ok(ctx) = derivation.context_for(state, name, omega)
           case iterator.next(remaining, ctx) {
             None -> RDivert(name, None)
             Some(Yield(recorded_update, undo, _next)) ->

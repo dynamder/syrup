@@ -1,8 +1,7 @@
 import cane/action
-import cane/context
 import cane/derivation
 import cane/event.{type Event, Insert, InsertAnonymous, Remove, Retire}
-import cane/instance.{type Instance, Active, Inactive, Reloading, Unloading}
+import cane/instance.{Active, Inactive, Reloading, Unloading}
 import cane/instance_name.{type InstanceName}
 import cane/iterator.{type Iterator, Raise, Yield}
 import cane/kernel_error
@@ -173,23 +172,25 @@ fn reloading_names(state: State) -> List(InstanceName) {
 fn probe_equal_target(
   state: State,
   name: InstanceName,
-  inst: Instance,
   remaining: Iterator,
   omega: Resolution,
 ) -> Result(#(State, List(action.Action)), kernel_error.KernelError) {
-  let ctx = context.new(name, inst.bindings, omega)
-  case iterator.next(remaining, ctx) {
-    None ->
-      case rules.finish(state, name) {
-        Ok(#(next_state, actions)) -> Ok(#(next_state, actions))
-        Error(err) -> Error(err)
-      }
-    Some(Yield(update, undo, next)) ->
-      rules.advance(state, name, update, undo, next)
-    Some(Raise(reason)) ->
-      case rules.fail(state, name, reason) {
-        Ok(next_state) -> Ok(#(next_state, []))
-        Error(err) -> Error(err)
+  case derivation.context_for(state, name, omega) {
+    Error(err) -> Error(kernel_error.UnknownInstance(err))
+    Ok(ctx) ->
+      case iterator.next(remaining, ctx) {
+        None ->
+          case rules.finish(state, name) {
+            Ok(#(next_state, actions)) -> Ok(#(next_state, actions))
+            Error(err) -> Error(err)
+          }
+        Some(Yield(update, undo, next)) ->
+          rules.advance(state, name, update, undo, next)
+        Some(Raise(reason)) ->
+          case rules.fail(state, name, reason) {
+            Ok(next_state) -> Ok(#(next_state, []))
+            Error(err) -> Error(err)
+          }
       }
   }
 }
@@ -197,7 +198,6 @@ fn probe_equal_target(
 fn probe_diverted_target(
   state: State,
   name: InstanceName,
-  inst: Instance,
   remaining: Iterator,
   omega: Resolution,
   branch: DivertBranch,
@@ -208,26 +208,28 @@ fn probe_diverted_target(
         Ok(next_state) -> Ok(#(next_state, []))
         Error(err) -> Error(err)
       }
-    Land -> {
-      let ctx = context.new(name, inst.bindings, omega)
-      case iterator.next(remaining, ctx) {
-        Some(Yield(update, undo, _next)) ->
-          case rules.divert(state, name, Some(#(update, undo))) {
-            Ok(next_state) -> Ok(#(next_state, []))
-            Error(err) -> Error(err)
-          }
-        None ->
-          case rules.divert(state, name, None) {
-            Ok(next_state) -> Ok(#(next_state, []))
-            Error(err) -> Error(err)
-          }
-        Some(Raise(reason)) ->
-          case rules.fail(state, name, reason) {
-            Ok(next_state) -> Ok(#(next_state, []))
-            Error(err) -> Error(err)
+    Land ->
+      case derivation.context_for(state, name, omega) {
+        Error(err) -> Error(kernel_error.UnknownInstance(err))
+        Ok(ctx) ->
+          case iterator.next(remaining, ctx) {
+            Some(Yield(update, undo, _next)) ->
+              case rules.divert(state, name, Some(#(update, undo))) {
+                Ok(next_state) -> Ok(#(next_state, []))
+                Error(err) -> Error(err)
+              }
+            None ->
+              case rules.divert(state, name, None) {
+                Ok(next_state) -> Ok(#(next_state, []))
+                Error(err) -> Error(err)
+              }
+            Some(Raise(reason)) ->
+              case rules.fail(state, name, reason) {
+                Ok(next_state) -> Ok(#(next_state, []))
+                Error(err) -> Error(err)
+              }
           }
       }
-    }
   }
 }
 
@@ -245,16 +247,9 @@ fn probe_one(
             Error(err) -> Error(kernel_error.UnknownInstance(err))
             Ok(expected) ->
               case target_matches(expected, omega) {
-                True -> probe_equal_target(state, name, inst, remaining, omega)
+                True -> probe_equal_target(state, name, remaining, omega)
                 False ->
-                  probe_diverted_target(
-                    state,
-                    name,
-                    inst,
-                    remaining,
-                    omega,
-                    branch,
-                  )
+                  probe_diverted_target(state, name, remaining, omega, branch)
               }
           }
         _ -> Ok(#(state, []))

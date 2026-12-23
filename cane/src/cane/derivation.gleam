@@ -1,4 +1,5 @@
 import cane/bindings
+import cane/context.{type Context}
 import cane/instance.{
   type Instance, type Lifecycle, Active, Inactive, Reloading, Unloading,
 }
@@ -190,4 +191,49 @@ pub fn apply_undo(table: Table, undo: Undo) -> Table {
 /// g 的 LIFO 应用（p36）：栈头是最新 Undo，从左到右 fold 即栈头先执行。
 pub fn apply_undos(table: Table, stack: List(Undo)) -> Table {
   list.fold(stack, table, apply_undo)
+}
+
+/// 读依赖值投影 σ_m | d_n（Def 55(2) p38）：键域恰为 `deps`；
+/// 对每个 k ∈ deps，经传入的 committed resolution 取提供者 m，再读 m 自己表里的 k。
+/// 未解析、提供者不在注册表或提供者表中无 k → 该键缺席（不 panic、不报错）。
+/// 重复的 deps 只算一次；纯读，不写状态。
+pub fn dep_values(
+  state: State,
+  deps: List(ServiceKey),
+  resolution: Resolution,
+) -> Table {
+  list.fold(deps, dict.new(), fn(acc, dep_key) {
+    case dict.get(resolution, dep_key) {
+      Error(Nil) -> acc
+      Ok(provider_name) ->
+        case lookup(state, provider_name) {
+          Error(_) -> acc
+          Ok(provider) ->
+            case dict.get(bindings.table(provider.bindings), dep_key) {
+              Ok(value) -> dict.insert(acc, dep_key, value)
+              Error(Nil) -> acc
+            }
+        }
+    }
+  })
+}
+
+/// 内核/探测唯一的 Context 装配入口：按名字取实例（未知名字返回
+/// `Error(UnknownInstance)`，不静默），用其 bindings、deps 与 committed resolution
+/// 组装含依赖值投影的 Context。没有 State 的合成场景才用 `context.new`。
+pub fn context_for(
+  state: State,
+  name: InstanceName,
+  resolution: Resolution,
+) -> Result(Context, UnknownInstance) {
+  case lookup(state, name) {
+    Error(error) -> Error(error)
+    Ok(instance) ->
+      Ok(context.new(
+        name,
+        instance.bindings,
+        resolution,
+        dep_values(state, instance.deps, resolution),
+      ))
+  }
 }
