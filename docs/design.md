@@ -1,6 +1,7 @@
 # syrup 设计文档：OTP 上的可组合 agent harness 内核
 
-- 状态：v0.6（2026-12-23）
+- 状态：v0.7（2026-12-23）
+- 修订说明（v0.7，2026-12-23）：`Context` 增加依赖值读取投影 `dep_values`（`σ_m | d_n`，经 committed ω 读，Def 55(2) p38）；读依赖值已提供、写依赖键仍不提供（组件语言裁剪，规则与定理不变）。
 - 修订说明：v0.6：`Value` 改名 `ServiceValue`（模块 `cane/service_value`）；终止探测协议已由人确认为等价变换；语义未变。v0.5：对齐 cane spec v3.2（M0-1c：16 模块拆分、论文术语↔工程命名映射表、§5.1/§5.3 按 `Instance`/`Bindings`/`Update`/`Resolution`/`Undo`/`Context`/`next -> Option(Step)`/`owned_by` 对齐、补充注册表键与实例名字必须是 binary 且禁止 atom 的约束）；此前 v0.4：补回 interception 用途说明、§5.1 示意类型对齐并标注仅示意；v0.3：效应模型改为内核自驱纯闭包迭代器 + M1 host-applies-δ；v0.2：理论层按论文 arXiv:2608.25512 校订。
 - v0.2 清单外调整：v0.2 除 42 条清单外还做了若干一致性调整，逐条见 `docs/tmp/cane/design-revision-log.md` 的“顺带调整”一节。
 - 范围：内核语义、进程与通信模型、类型化策略、扩展规则、验收测试与路线图
@@ -218,7 +219,12 @@ pub type Step {
 }
 
 pub type Context {
-  Context(name: InstanceName, bindings: Bindings, resolution: Resolution)
+  Context(
+    name: InstanceName,
+    bindings: Bindings,
+    resolution: Resolution,
+    dep_values: Table, // σ_m | d_n 投影：读经 committed ω（Def 55(2) p38）
+  )
 }
 
 pub type Lifecycle {
@@ -260,6 +266,7 @@ pub fn step(state: State, event: Event) -> #(State, List(Action))
 说明：
 
 - `Lifecycle` 的累加器在论文是复合函数 g，实现用逆序栈编码；`Active` 必须保留累加器，否则不能在 Active→Unloading→Inactive 路径 LIFO 回滚（Def 49，p32；实现选择）。`Reloading.remaining` 必须与实例同名 owner（`iterator.owned_by`）。
+- `Context.dep_values` 是 `σ_m | d_n` 投影（Def 55(2)，p38）：键域恰为该实例声明的依赖键，读经 committed ω（不是当前解析）；键缺席合法（不 panic、不报错）。有 `State` 时经 `derivation.context_for` 装配，`context.new/4` 只用于无 `State` 的合成场景。读依赖值已提供、写依赖键仍不提供（组件语言裁剪，规则与定理不变）。
 - `Undo` 语义上是任意上下文变换函数（Def 8/17，p12/15），其“确实复原”的见证由组件作者负责、内核不验证（p59）；`Undo` 构造器枚举（撤回提供、退订事件、移除工具、取消定时器、停止子进程等）是 M0 的编码选择（实现选择，论文未规定）；事件/工具/定时器概念不在论文中。spec v3.3 把 M0 编码收为 `Withdraw(ServiceKey)` / `Restore(ServiceKey, ServiceValue)` / `Custom(String)` 三构造器（`docs/tmp/cane/spec.md` §2），语义同此。组件进程内的清理闭包由组件在优雅卸载路径执行（实现选择，论文未规定）。
 - `generation` 单调递增，用于拒绝已死或已替换提供者的迟到消息/旧绑定（实现选择，论文未规定；论文无 generation/epoch 概念，ω 只记提供者身份，p32；p63 的 uid 永不复用）。
 - 依赖满足判定：`deps ⊆ dom(σ_γ)`（σ_γ 由所有 Active 实例的自身 bindings 表并出，p18 式(22)；p33 式(46)）；激活时把每个依赖键解析成 `Resolution`（ω：依赖键 → 提供者名字，只记身份）固化进 Reloading/Active/Unloading（Def 49，p32；p36）。
@@ -285,7 +292,7 @@ pub fn step(state: State, event: Event) -> #(State, List(Action))
 
 ### 5.3 效应模型：内核自驱纯闭包迭代器 + M1 host-applies-δ
 
-论文的 effect iterator 是 `e(γ) = (δ, h, o)`（Def 17，p15–16）：输入上下文 γ，产出新上下文 δ、逆操作 h 与续体 o（Nothing 或 Just i'）；它是 **γ 的纯函数**，不是挂在组件进程调用栈上的续体。Failure 扩展允许一次迭代用 `Raise` 代替 yield（§4.4 Failure，p56）。syrup 在 M0 直接照此编码：非泛型不透明类型 `Iterator` 包裹 owner 与 `fn(Context) -> Option(Step)`；`iterator.next(iterator, ctx)` 返回 `None` 即 `o = Nothing`（终止），`Some(Yield(update, undo, next))` 即 `(δ, h, Just i')`，`Some(Raise(reason))` 即 §4.4 raise；`Yield.next` 必填，要终止传 `iterator.done()`。`Iterator` 带 owner 校验：`iterator.owned_by(iterator, owner)` 绑定 owner，`next` 校验 `owner == context.name(ctx)`，未绑定或不匹配直接 `panic`（内核不变量，构造上不可能；panic 让误用在测试期炸出来）。`Context` 含 `name` / `bindings` / `resolution`；内核在 Insert 时 `owned_by`，每步把 `Yield.next` 重新 `owned_by` 后存入 `Reloading.remaining`。闭包本身就是续体；M1 在其外再套一层驱动外壳，执行 δ 描述的外部效应并把结果写回上下文，再让内核调下一次 `iterator.next`——即论文 Alg 1 的 host-applies-δ（p59；Alg 4–5，p62–63）。
+论文的 effect iterator 是 `e(γ) = (δ, h, o)`（Def 17，p15–16）：输入上下文 γ，产出新上下文 δ、逆操作 h 与续体 o（Nothing 或 Just i'）；它是 **γ 的纯函数**，不是挂在组件进程调用栈上的续体。Failure 扩展允许一次迭代用 `Raise` 代替 yield（§4.4 Failure，p56）。syrup 在 M0 直接照此编码：非泛型不透明类型 `Iterator` 包裹 owner 与 `fn(Context) -> Option(Step)`；`iterator.next(iterator, ctx)` 返回 `None` 即 `o = Nothing`（终止），`Some(Yield(update, undo, next))` 即 `(δ, h, Just i')`，`Some(Raise(reason))` 即 §4.4 raise；`Yield.next` 必填，要终止传 `iterator.done()`。`Iterator` 带 owner 校验：`iterator.owned_by(iterator, owner)` 绑定 owner，`next` 校验 `owner == context.name(ctx)`，未绑定或不匹配直接 `panic`（内核不变量，构造上不可能；panic 让误用在测试期炸出来）。`Context` 含 `name` / `bindings` / `resolution` / `dep_values`（`σ_m | d_n` 投影，经 committed ω 读提供者表，Def 55(2) p38）；内核在 Insert 时 `owned_by`，每步把 `Yield.next` 重新 `owned_by` 后存入 `Reloading.remaining`。闭包本身就是续体；M1 在其外再套一层驱动外壳，执行 δ 描述的外部效应并把结果写回上下文，再让内核调下一次 `iterator.next`——即论文 Alg 1 的 host-applies-δ（p59；Alg 4–5，p62–63）。
 
 ```gleam
 // M0 内核直接调用；Iterator 为非泛型不透明名义类型，只由 iterator 模块构造
@@ -299,7 +306,12 @@ pub opaque type Iterator {
 }
 
 pub type Context {
-  Context(name: InstanceName, bindings: Bindings, resolution: Resolution)
+  Context(
+    name: InstanceName,
+    bindings: Bindings,
+    resolution: Resolution,
+    dep_values: Table,
+  )
 }
 
 pub fn from_fn(next: fn(Context) -> Option(Step)) -> Iterator
@@ -312,7 +324,7 @@ pub fn next(iterator: Iterator, ctx: Context) -> Option(Step)
 
 状态机可见性不变：提供键只在 finish 进入 Active 之后才并入 σ_γ 对外可见（Reloading/Unloading 期间 bindings 可有值但不被解析；p33 式(46)）。目标解析偏离 ω 时，L-Divert 只把实例连同累加器路由到 Unloading，随后由 L-Unload 在 `¬is_relied_on` 时 LIFO 应用累加器；它既不执行逆操作也不重启（p37）。对 Reloading 中的迭代器：landing 分支调用一次 `iterator.next` 并应用 `Some(Yield)` 的 update/undo 后进入 Unloading，探测到 `None` 视为恒等；abort 分支**不调用** `next`（bindings 不变、undo 不入栈），对应论文 L-Divert 的 abort 前提 `(δ,h)=(γ,id_Γ)`（p37）。不采用“先调用后丢弃”：M0 纯闭包下状态确实不可区分，但 M1 的组件闭包可能持有副作用，多调一次会产生论文没有的可观察行为（p55）。论文的异步宿主是惯性宿主，只提供 landing 分支（§4.4 Asynchrony，p55），M1 遵循这一点；M0 同步模型两者都可由规则/驱动选择（实现选择，论文未规定）。
 
-**M1 接缝：外层 driver 与 host-applies-δ（实现选择，论文未规定）。** 论文的 Asynchrony 扩展把迭代与逆操作的结果视为 future（p55）；Alg 1 的 `execute(callback, guard)` 每步先查 guard 再 `await iter.next()`，把逆操作折成 `value ∘ inverse`（p59）；Alg 4–5 把组件 apply 绑定为 `fiber.apply`、以 target 是否变化决定 reload/unload 链（p62–63）。syrup 的 M1 照此把外部世界接上：内核仍是自驱的纯函数，外壳逐迭代驱动内核规则；每个 `Yield(update, undo, next)` 之后，外壳执行 δ 描述的外部效应（起进程、拿 Subject、绑定端口等），把结果写回上下文 γ（下一轮由 `context.new` 组装的 `Context(name, bindings, resolution)`），再让内核调下一次 `iterator.next`。内核不执行 IO，只按纯函数推进状态机；外壳不决定生命周期，只落实每一步已经描述好的效应。需要宿主回执的效果（例如先起组件进程拿到 Subject，再把它写进 bindings 的 provide 表）拆成**请求步 + 应用步**两次迭代：请求步的 `update` 描述要做的外部动作，外壳执行后把句柄写回上下文；应用步再产出注册用的完整新 bindings 表。这一模式由库侧 helper / 组合子（如 `request_then_apply`、`provide_service`、`register_tool`、`on_dispose` 等）封装“请求步 + 应用步”的模板（实现选择，论文未规定），组件作者用组合子拼装迭代器即可，因此不存在“组件作者更难写”的代价。
+**M1 接缝：外层 driver 与 host-applies-δ（实现选择，论文未规定）。** 论文的 Asynchrony 扩展把迭代与逆操作的结果视为 future（p55）；Alg 1 的 `execute(callback, guard)` 每步先查 guard 再 `await iter.next()`，把逆操作折成 `value ∘ inverse`（p59）；Alg 4–5 把组件 apply 绑定为 `fiber.apply`、以 target 是否变化决定 reload/unload 链（p62–63）。syrup 的 M1 照此把外部世界接上：内核仍是自驱的纯函数，外壳逐迭代驱动内核规则；每个 `Yield(update, undo, next)` 之后，外壳执行 δ 描述的外部效应（起进程、拿 Subject、绑定端口等），把结果写回上下文 γ（下一轮由 `context.new` 组装的 `Context(name, bindings, resolution, dep_values)`），再让内核调下一次 `iterator.next`。内核不执行 IO，只按纯函数推进状态机；外壳不决定生命周期，只落实每一步已经描述好的效应。需要宿主回执的效果（例如先起组件进程拿到 Subject，再把它写进 bindings 的 provide 表）拆成**请求步 + 应用步**两次迭代：请求步的 `update` 描述要做的外部动作，外壳执行后把句柄写回上下文；应用步再产出注册用的完整新 bindings 表。这一模式由库侧 helper / 组合子（如 `request_then_apply`、`provide_service`、`register_tool`、`on_dispose` 等）封装“请求步 + 应用步”的模板（实现选择，论文未规定），组件作者用组合子拼装迭代器即可，因此不存在“组件作者更难写”的代价。
 
 **step-ack 的定位。** 内核的事件契约只有编排事件 `Insert` / `Retire` / `Remove`（§2.2、§5.2）；迭代由内核直接调用 `i` 表达，不是事件。M1 外壳在落实一步 δ 的外部效应时，可以与组件进程使用请求/回复确认（step-ack）：外壳等组件确认该外部动作完成后再把结果写回上下文、驱动下一次迭代。若保留 ack，它**仅是外壳内部的执行/背压协议**（实现选择，论文未规定），不是内核事件契约，也不构成论文 effect iterator 的中断边界——中断边界是 `i(γ)` 返回 Yield / Raise 的迭代边界本身（Def 17，p15；Alg 1，p59）。稳态数据面仍走异步消息 + reply Subject（§6.2），不经过迭代器。
 
