@@ -290,14 +290,6 @@ fn settle_loop(
   }
 }
 
-fn stabilize_checked(
-  env: Env,
-  branch: InterruptBranch,
-  fuel: Int,
-) -> Result(#(Env, List(protocol.Action)), Error) {
-  settle_loop(env, branch, fuel, 0, [])
-}
-
 pub fn step_with(
   env: Env,
   event: Event,
@@ -307,7 +299,7 @@ pub fn step_with(
   case apply_event(env, event) {
     Error(err) -> #(env, [protocol.Reject(err)])
     Ok(after_event) ->
-      case stabilize_checked(after_event, branch, fuel) {
+      case settle_loop(after_event, branch, fuel, 0, []) {
         Ok(#(stable_env, actions)) -> #(stable_env, actions)
         Error(err) -> #(env, [protocol.Reject(err)])
       }
