@@ -1,30 +1,31 @@
-import cane/model/changes.{type Change, type Undo}
+import cane/model/changes.{type IterationDelta, type Undo}
 import cane/model/identity.{type InstanceName, type ServiceKey}
-import cane/model/values.{type Providers, type ServiceValue, type Table}
-import gleam/dict
+import cane/model/values.{
+  type Providers, type ServiceTableView, type ServiceValue,
+}
 import gleam/option.{type Option, None, Some}
 
-/// 一次迭代的上下文：实例名、当前绑定表、已解析的依赖提供者，
-/// 以及按 committed providers 从提供者表读出的依赖值投影。
+/// 一次迭代的上下文：实例名、当前服务表的只读视图、已解析的依赖提供者，
+/// 以及按 committed providers 从提供者服务表读出的依赖值投影。
 pub opaque type Context {
   Context(
     name: InstanceName,
-    bindings: Table,
+    service_table: ServiceTableView,
     providers: Providers,
-    dep_values: Table,
+    dep_values: ServiceTableView,
   )
 }
 
 /// 构造一次迭代的上下文。
 pub fn new(
   name: InstanceName,
-  bindings: Table,
+  service_table: ServiceTableView,
   providers: Providers,
-  dep_values: Table,
+  dep_values: ServiceTableView,
 ) -> Context {
   Context(
     name: name,
-    bindings: bindings,
+    service_table: service_table,
     providers: providers,
     dep_values: dep_values,
   )
@@ -37,15 +38,15 @@ pub fn name(ctx: Context) -> InstanceName {
   }
 }
 
-/// 当前实例的绑定表。
-pub fn bindings(ctx: Context) -> Table {
+/// 当前实例自身服务表的只读视图。
+pub fn service_table(ctx: Context) -> ServiceTableView {
   case ctx {
-    Context(_, bindings, _, _) -> bindings
+    Context(_, service_table, _, _) -> service_table
   }
 }
 
-/// 依赖值投影：键域恰为该实例声明的依赖键；缺席是合法常态。
-pub fn dep_values(ctx: Context) -> Table {
+/// 依赖值投影的只读视图：键域恰为该实例声明的依赖键；缺席是合法常态。
+pub fn dep_values(ctx: Context) -> ServiceTableView {
   case ctx {
     Context(_, _, _, dep_values) -> dep_values
   }
@@ -53,17 +54,14 @@ pub fn dep_values(ctx: Context) -> Table {
 
 /// 单键读取依赖值投影；未声明、未解析或提供者缺席时返回 `None`。
 pub fn dep_value(ctx: Context, key: ServiceKey) -> Option(ServiceValue) {
-  case dict.get(dep_values(ctx), key) {
-    Ok(value) -> Some(value)
-    Error(Nil) -> None
-  }
+  values.get(dep_values(ctx), key)
 }
 
 /// 一次迭代的结果。
 pub type Step {
-  /// 本步构造的新状态数据（自身绑定表与依赖键值）、撤回见证与下一步迭代器
+  /// 本步构造的新状态数据（IterationDelta）、撤回见证与下一步迭代器
   /// （终止传 `done()`）。
-  Yield(change: Change, undo: Undo, next: Iterator)
+  Yield(delta: IterationDelta, undo: Undo, next: Iterator)
   /// 实例化一个子组件（Def 52）：内核按 O-Insert 在新鲜名字上插入，parent 为
   /// 当前实例，并把抽到的名字交给 continuation；撤回见证固定为对子实例的 O-Retire。
   Instantiate(component: Component, next: fn(InstanceName) -> Iterator)

@@ -1,6 +1,7 @@
 import cane/model/changes
 import cane/model/effect.{type Component}
 import cane/model/identity.{type InstanceName, type ServiceKey}
+import cane/model/values
 
 /// 内核输入事件。
 pub type Event {
@@ -19,9 +20,9 @@ pub type Error {
   UnknownInstance(InstanceName)
   NotRetired(InstanceName)
   NotInactive(InstanceName)
-  BindingsNotEmpty(InstanceName)
+  ServiceTableNotEmpty(InstanceName)
   RemovingWithChildren(InstanceName)
-  UndeclaredKey(InstanceName, changes.UndeclaredKey)
+  UndeclaredKey(InstanceName, values.UndeclaredKey)
   UndeclaredUndoKey(InstanceName, ServiceKey)
   UndeclaredDependencyKey(InstanceName, ServiceKey)
   UnboundDependency(InstanceName, ServiceKey)

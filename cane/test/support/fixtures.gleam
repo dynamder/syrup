@@ -1,6 +1,4 @@
-import cane/model/changes.{
-  type Undo, Withdraw, change, new as update_new, update_only,
-}
+import cane/model/changes.{type Undo, Withdraw, delta, table_only}
 import cane/model/effect.{
   type Component, type Iterator, Component as ComponentCtor, Raise, Yield,
 }
@@ -24,26 +22,46 @@ pub fn value(raw: String) -> values.ServiceValue {
   values.new(raw)
 }
 
-pub fn table(entries: List(#(String, String))) -> values.Table {
+pub fn table(entries: List(#(String, String))) -> values.RawServiceTable {
   list.fold(entries, dict.new(), fn(acc, entry) {
     dict.insert(acc, key(entry.0), value(entry.1))
   })
+}
+
+pub fn view(entries: List(#(String, String))) -> values.ServiceTableView {
+  values.from_raw(table(entries))
+}
+
+pub fn empty_view() -> values.ServiceTableView {
+  values.from_raw(dict.new())
 }
 
 pub fn keys(raws: List(String)) -> List(identity.ServiceKey) {
   list.map(raws, key)
 }
 
+fn verified_table(
+  provides: List(identity.ServiceKey),
+  raw: values.RawServiceTable,
+) -> values.ServiceTable {
+  let assert Ok(service_table) = values.verify(provides, raw)
+  service_table
+}
+
 pub fn make_effect(
   provides: List(identity.ServiceKey),
-  steps: List(#(values.Table, Undo)),
+  steps: List(#(values.RawServiceTable, Undo)),
 ) -> Iterator {
   case steps {
     [] -> effect.done()
     [head, ..rest] -> {
-      let assert Ok(update) = update_new(provides, head.0)
+      let service_table = verified_table(provides, head.0)
       effect.from_fn(fn(_ctx) {
-        Some(Yield(update_only(update), head.1, make_effect(provides, rest)))
+        Some(Yield(
+          table_only(service_table),
+          head.1,
+          make_effect(provides, rest),
+        ))
       })
     }
   }
@@ -52,7 +70,7 @@ pub fn make_effect(
 pub fn component(
   deps: List(identity.ServiceKey),
   provides: List(identity.ServiceKey),
-  steps: List(#(values.Table, Undo)),
+  steps: List(#(values.RawServiceTable, Undo)),
 ) -> Component {
   ComponentCtor(
     deps: deps,
@@ -61,35 +79,43 @@ pub fn component(
   )
 }
 
-pub fn make_change_effect(
+pub fn make_delta_effect(
   provides: List(identity.ServiceKey),
   steps: List(
-    #(values.Table, List(#(identity.ServiceKey, values.ServiceValue)), Undo),
+    #(
+      values.RawServiceTable,
+      List(#(identity.ServiceKey, values.ServiceValue)),
+      Undo,
+    ),
   ),
 ) -> Iterator {
   case steps {
     [] -> effect.done()
     [head, ..rest] -> {
-      let assert Ok(update) = update_new(provides, head.0)
-      let step = change(update, head.1)
+      let service_table = verified_table(provides, head.0)
+      let step = delta(service_table, head.1)
       effect.from_fn(fn(_ctx) {
-        Some(Yield(step, head.2, make_change_effect(provides, rest)))
+        Some(Yield(step, head.2, make_delta_effect(provides, rest)))
       })
     }
   }
 }
 
-pub fn component_with_changes(
+pub fn component_with_deltas(
   deps: List(identity.ServiceKey),
   provides: List(identity.ServiceKey),
   steps: List(
-    #(values.Table, List(#(identity.ServiceKey, values.ServiceValue)), Undo),
+    #(
+      values.RawServiceTable,
+      List(#(identity.ServiceKey, values.ServiceValue)),
+      Undo,
+    ),
   ),
 ) -> Component {
   ComponentCtor(
     deps: deps,
     provides: provides,
-    effect: make_change_effect(provides, steps),
+    effect: make_delta_effect(provides, steps),
   )
 }
 

@@ -1,6 +1,7 @@
 # syrup 设计文档：OTP 上的可组合 agent harness 内核
 
-- 状态：v0.9（2026-12-24）
+- 状态：v0.10（2026-12-24）
+- 修订说明（v0.10，2026-12-24）：服务表与 delta 命名按语义拆分：`Update` 改 `ServiceTable`（σ_n，构造即校验 `dom(table) ⊆ provides`），`Change` 改 `IterationDelta`（δ：`service_table` + `dependency_values`）；`Table` 拆为 `RawServiceTable`（原始 `Dict`）与 `ServiceTableView`（只读投影，供 Context 自身表视图、`dep_values`、`visible_services`）；`InstanceData.bindings`/`Context.bindings` 改 `service_table`；`Error.BindingsNotEmpty` 改 `ServiceTableNotEmpty`；`changes.apply` 作用于 `RawServiceTable`。语义不变。
 - 修订说明（v0.9，2026-12-24）：对齐论文基础演算（§4.1–4.3）的完整效应能力：`Step` 增加 `Instantiate`（Def 52；子实例 `parent` 为当前实例、内核抽取新鲜名字并交给 continuation、撤回为对子实例的 O-Retire）；`Yield` 改为携带 `Change`（自身 `Update` + 声明依赖键处构造的新值，依赖值经 committed `providers` 写入提供者实例的表并按 LIFO 生成 `RestoreDependency` 撤回）；`Undo` 增加 `RestoreDependency`/`RetireInstance`；O-Insert 支持 `InsertChild` 与父指针；依赖键的读与新值构造均已提供（Gleam 数据不可变，“写”即构造新数据）。仍不建模 §4.4 的 isolation/interception/configuration 与异步宿主执行（M1）。
 - 修订说明（v0.8，2026-12-24）：内核按工程可读性重构并整理模块边界：数据与接口归 `cane/src/cane/model/`（`identity` / `values` / `changes` / `effect` / `protocol`），内核归 `cane/src/cane/kernel/`（`instance` / `env` / `query` / `operations` / `step` / `invariant`）；`State` 改为 `Env`（按阶段分四张表），阶段 `Inactive` / `Loading` / `Active` / `Unloading` 与 `Instance(phase)` 类型状态同归 `kernel/instance`；`Loading` 改名 `Loading`；`rules.gleam` 改为 `kernel/operations.gleam`；`query.gleam` 改为 `kernel/query.gleam`；`required_providers` 改为 `required_providers`；`Resolution` 改为 `Providers`；`Bindings` 合并入 `Update`（`InstanceData.bindings` 直接存 `Update`）；`Instance.outcome` 改为 `failure`；`equiv`、旧 `providers.insert`、`context.providers` 与 `step.stabilize` 已删除。语义与论文契约未变。
 - 修订说明（v0.7，2026-12-23）：`Context` 增加依赖值读取投影 `dep_values`（`σ_m | d_n`，经 committed ω 读，Def 55(2) p38）；读依赖值已提供、写依赖键仍不提供（组件语言裁剪，规则与定理不变）。
@@ -111,10 +112,10 @@ syrup 是一个用 Gleam 编写、运行在 BEAM 上的高度可扩展、可定�
 | 名字集 𝔑（注册表的键） | `FiberName` | `InstanceName` |
 | — | `UnknownFiber` | `protocol.Error` / `kernel/env.Entry` |
 | `F_γ : 𝔑 ⇀ 𝔉Γ`（Def 50 p32） | `State.fibers` | `Env` 的 `inactive` / `loading` / `active` / `unloading` 四张阶段表 |
-| σ_n：该实例自己建立的绑定表 | `Own` / `own` | `Update`（`InstanceData.bindings`；`Context.bindings` 投影为 `Table`） |
-| δ：一次迭代对状态构造的新数据（自身完整新 `Update` + 依赖键新值） | `Delta` | `Change`（`update` 为完整新表，不是补丁；`dependency_values` 落在提供者表） |
+| σ_n：该实例自己建立的服务表 | `Own` / `own` | `ServiceTable`（`InstanceData.service_table`；`Context.service_table` 为 `ServiceTableView` 只读投影） |
+| δ：一次迭代对状态构造的新数据（自身完整新 `ServiceTable` + 依赖键新值） | `Delta` | `IterationDelta`（`service_table` 为完整新表，不是补丁；`dependency_values` 落在提供者表） |
 | Def 48 p31 `dom(σ_n) ⊆ p_n` | `UndeclaredProvide`（单模块） | `changes.UndeclaredKey` |
-| `i(γ)` 读取的上下文 | `IteratorContext` | `effect.Context`（含 `bindings` / `providers` / `dep_values`） |
+| `i(γ)` 读取的上下文 | `IteratorContext` | `effect.Context`（含 `service_table` / `providers` / `dep_values`） |
 | ω（Def 49 p32）：依赖键 → 提供者名字，只记身份 | `CommittedView` | `values.Providers`（Context 字段名 `providers`） |
 | h（Def 17 p15）：本步的撤回见证 | `Inverse` | `Undo` |
 | σ_γ（式 46 p33）：只并 Active 实例 | `sigma_gamma` | `query.visible_services` |
@@ -126,12 +127,12 @@ syrup 是一个用 Gleam 编写、运行在 BEAM 上的高度可扩展、可定�
 | g 的 LIFO 应用（p36） | `apply_inverse` / `apply_accumulator` | `changes.apply` / `changes.apply_all` |
 | 阶段 θ | `Lifecycle` | `kernel/instance` 的 `Inactive` / `Loading` / `Active` / `Unloading`；`Instance(phase)` 做 type state |
 | §4.4 error outcome | `outcome` | `InstanceData.failure: Option(String)` |
-| O-Remove 前提 `σ_n=∅`（p34） | `KernelError.TableNotEmpty` | `protocol.Error.BindingsNotEmpty` |
+| O-Remove 前提 `σ_n=∅`（p34） | `KernelError.TableNotEmpty` | `protocol.Error.ServiceTableNotEmpty` |
 | L-Unload 逐个发出逆操作（p37） | `Action.RunInverse` | `Action.RunUndo` |
 | 键在 `identity.key` 构造即校验，事件路径不可达 | `KernelError.InvalidKey` | 删除 |
 | 契约 2：未知名字在调用点不可表示 | `FiberRef` | 删除；改为“不存在静默路径”（按名字的公开函数返回 `Result`，唯一例外 `has_dependents`：Def 54 量词 + Def 63(3) 的数学结论） |
 
-保留不改：`Component`（Def 48 的 `(d,p,e)`）、`Parent`（π）、`Step.Yield/Raise`、`deps/provides/retired/failure`、`provider_of`、`Table`。模块归属：`Instance`/`InstanceData`/`Parent` 与阶段 `Inactive`/`Loading`/`Active`/`Unloading` 归 `kernel/instance`；`InstanceName`/`ServiceKey` 归 `model/identity`；`Table`/`Providers`/`ServiceValue` 归 `model/values`；`Update`/`Undo` 归 `model/changes`；`Context`/`Iterator`/`Step`/`Component` 归 `model/effect`；`Event`/`Error`/`Action` 归 `model/protocol`；登记表 `Env` 归 `kernel/env`；只读判断归 `kernel/query`；状态转换归 `kernel/operations`；驱动循环归 `kernel/step`；不变量检查归 `kernel/invariant`；`src/cane.gleam` 只做类型别名。
+保留不改：`Component`（Def 48 的 `(d,p,e)`）、`Parent`（π）、`Step.Yield/Instantiate/Raise`、`deps/provides/retired/failure`、`provider_of`。模块归属：`Instance`/`InstanceData`/`Parent` 与阶段 `Inactive`/`Loading`/`Active`/`Unloading` 归 `kernel/instance`；`InstanceName`/`ServiceKey` 归 `model/identity`；`ServiceValue`/`RawServiceTable`/`ServiceTable`/`ServiceTableView`/`Providers`/`UndeclaredKey` 归 `model/values`；`IterationDelta`/`Undo` 归 `model/changes`；`Context`/`Iterator`/`Step`/`Component` 归 `model/effect`；`Event`/`Error`/`Action` 归 `model/protocol`；登记表 `Env` 归 `kernel/env`；只读判断归 `kernel/query`；状态转换归 `kernel/operations`；驱动循环归 `kernel/step`；不变量检查归 `kernel/invariant`；`src/cane.gleam` 只做类型别名。
 
 ## 3. Cordis 语义 → Gleam / BEAM 映射
 
@@ -196,7 +197,7 @@ pub type InstanceData {
     provides: List(ServiceKey),
     effect: Iterator,
     parent: Parent,
-    bindings: Update,
+    service_table: ServiceTable,
     retired: Bool,
     failure: Option(String),
   )
@@ -235,9 +236,10 @@ pub type Env {
 
 说明：
 
-- 阶段载荷中 `Loading` 携带剩余迭代器、已累积 undo 栈与固化 providers；`Active`/`Unloading` 携带 undo 栈与固化 providers；`Inactive` 不携带运行态。`InstanceData.bindings` 直接存已验证的 `Update`，不再有单独的 `Bindings` 类型。`Loading.remaining` 必须与实例同名 owner（`effect.owned_by`）。
+- 阶段载荷中 `Loading` 携带剩余迭代器、已累积 undo 栈与固化 providers；`Active`/`Unloading` 携带 undo 栈与固化 providers；`Inactive` 不携带运行态。`InstanceData.service_table` 直接存已校验的 `ServiceTable`（σ_n，构造即保证 `dom(table) ⊆ provides`），`provides`（p_n）只在 `InstanceData` 保存一份。`Loading.remaining` 必须与实例同名 owner（`effect.owned_by`）。
+- 服务表分三层：`RawServiceTable` 是底层 `Dict(ServiceKey, ServiceValue)`；`ServiceTable` 是经 `values.verify(provides, raw)` 校验的自身服务表（`to_raw` 取回原始表，`set_value` 保留校验）；`ServiceTableView` 是只读视图/投影（`Context.service_table`、`Context.dep_values`、`query.visible_services` 均返回它，`values.get`/`has_key` 读取）。
 - `Context.dep_values` 是 `σ_m | d_n` 投影（Def 55(2)，p38）：键域恰为该实例声明的依赖键，读经 committed `providers`（不是当前解析）；键缺席合法（不 panic、不报错）。有 `Env` 时经 `query.context_for` 装配，`effect.new/4` 只用于无 `Env` 的合成场景。
-- 依赖键的“写”在 Gleam 中就是构造新数据：`Change.dependency_values: List(#(ServiceKey, ServiceValue))`（Def 55(1)/Def 56）只允许声明依赖键，内核核对提供者存在且当前已绑定该键后，替换提供者 `InstanceData.bindings` 的表项并自动前插 `Undo.RestoreDependency(key, 旧值)`；`Context.dep_values` 在后续迭代中读到更新后的值。组件自身 `Update`/`Undo` 仍限于自身 `provides`。
+- 依赖键的“写”在 Gleam 中就是构造新数据：`IterationDelta.dependency_values: List(#(ServiceKey, ServiceValue))`（Def 55(1)/Def 56）只允许声明依赖键，内核核对提供者存在且当前已绑定该键后，用 `values.set_value` 构造提供者的新 `ServiceTable` 并自动前插 `Undo.RestoreDependency(key, 旧值)`；`Context.dep_values` 在后续迭代中读到更新后的值。组件自身 `ServiceTable`/`Undo` 仍限于自身 `provides`。
 - `Undo` 语义上是任意上下文变换函数（Def 8/17，p12/15），其“确实复原”的见证由组件作者负责（实例化的 `RetireInstance` 与依赖值的自动恢复由内核构造）；`Undo` 构造器枚举（撤回提供、退订事件、移除工具、取消定时器、停止子进程等）是 M0 的编码选择（实现选择，论文未规定）；事件/工具/定时器概念不在论文中。M0 编码收为 `Withdraw(ServiceKey)` / `Restore(ServiceKey, ServiceValue)` / `RestoreDependency(ServiceKey, ServiceValue)` / `RetireInstance(InstanceName)` / `Custom(String)`（见 `cane/src/cane/model/changes.gleam` 与 `docs/architecture.md` §3），语义同此。组件进程内的清理闭包由组件在优雅卸载路径执行（实现选择，论文未规定）。
 - M1 的 `generation`/`epoch`/`pid` 是外壳扩展字段（实现选择，论文未规定；当前 M0 不包含）。论文的 ω 只记提供者身份（Def 49，p32；p63 的 uid 永不复用）。
 - 依赖满足判定：`deps ⊆ dom(σ_γ)`（σ_γ 由所有 Active 实例的自身绑定表并出，p18 式(22)；p33 式(46)）；激活时把每个依赖键解析成 `Providers`（ω：依赖键 → 提供者名字，只记身份）固化进 `Loading`/`Active`/`Unloading`（Def 49，p32；p36）。
@@ -263,19 +265,19 @@ pub type Env {
 
 ### 5.3 效应模型：内核自驱纯闭包迭代器 + M1 host-applies-δ
 
-论文的 effect iterator 是 `e(γ) = (δ, h, o)`（Def 17，p15–16）：输入上下文 γ，产出新上下文 δ、逆操作 h 与续体 o（Nothing 或 Just i'）；它是 **γ 的纯函数**，不是挂在组件进程调用栈上的续体。Failure 扩展允许一次迭代用 `Raise` 代替 yield（§4.4 Failure，p56）。syrup 在 M0 直接照此编码：非泛型不透明类型 `Iterator` 包裹 owner 与 `fn(Context) -> Option(Step)`；`effect.next(iterator, ctx)` 返回 `None` 即 `o = Nothing`（终止），`Some(Yield(change, undo, next))` 即 `(δ, h, Just i')`，`Some(Instantiate(component, next))` 即 Def 52 的迭代内实例化（内核抽取新鲜名字、以 `π = n` 执行 O-Insert，把子名字交给 `next: fn(InstanceName) -> Iterator`，撤回为 `RetireInstance(子名)`），`Some(Raise(reason))` 即 §4.4 raise；`Yield.next`/`Instantiate.next` 必填，要终止传 `effect.done()`。`Iterator` 带 owner 校验：`effect.owned_by(iterator, owner)` 绑定 owner，`next` 校验 `owner == effect.name(ctx)`，未绑定或不匹配直接 `panic`（内核不变量，构造上不可能；panic 让误用在测试期炸出来）。`Context` 含 `name` / `bindings` / `providers` / `dep_values`（`σ_m | d_n` 投影，经 committed ω 读写提供者表，Def 55 p38）；内核在 Insert 时 `owned_by`，每步把续体重新 `owned_by` 后存入 `Loading.remaining`。闭包本身就是续体；M1 在其外再套一层驱动外壳，执行 δ 描述的外部效应并把结果写回上下文，再让内核调下一次 `effect.next`——即论文 Alg 1 的 host-applies-δ（p59；Alg 4–5，p62–63）。
+论文的 effect iterator 是 `e(γ) = (δ, h, o)`（Def 17，p15–16）：输入上下文 γ，产出新上下文 δ、逆操作 h 与续体 o（Nothing 或 Just i'）；它是 **γ 的纯函数**，不是挂在组件进程调用栈上的续体。Failure 扩展允许一次迭代用 `Raise` 代替 yield（§4.4 Failure，p56）。syrup 在 M0 直接照此编码：非泛型不透明类型 `Iterator` 包裹 owner 与 `fn(Context) -> Option(Step)`；`effect.next(iterator, ctx)` 返回 `None` 即 `o = Nothing`（终止），`Some(Yield(delta, undo, next))` 即 `(δ, h, Just i')`（`delta` 为 `IterationDelta`），`Some(Instantiate(component, next))` 即 Def 52 的迭代内实例化（内核抽取新鲜名字、以 `π = n` 执行 O-Insert，把子名字交给 `next: fn(InstanceName) -> Iterator`，撤回为 `RetireInstance(子名)`），`Some(Raise(reason))` 即 §4.4 raise；`Yield.next`/`Instantiate.next` 必填，要终止传 `effect.done()`。`Iterator` 带 owner 校验：`effect.owned_by(iterator, owner)` 绑定 owner，`next` 校验 `owner == effect.name(ctx)`，未绑定或不匹配直接 `panic`（内核不变量，构造上不可能；panic 让误用在测试期炸出来）。`Context` 含 `name` / `service_table` / `providers` / `dep_values`（`service_table` 是自身 `ServiceTableView`，`dep_values` 是 `σ_m | d_n` 投影视图，经 committed ω 读写提供者表，Def 55 p38）；内核在 Insert 时 `owned_by`，每步把续体重新 `owned_by` 后存入 `Loading.remaining`。闭包本身就是续体；M1 在其外再套一层驱动外壳，执行 δ 描述的外部效应并把结果写回上下文，再让内核调下一次 `effect.next`——即论文 Alg 1 的 host-applies-δ（p59；Alg 4–5，p62–63）。
 
 ```gleam
 // M0 内核直接调用；Iterator 为非泛型不透明名义类型，只由 effect 模块构造
 pub type Step {
-  Yield(change: Change, undo: Undo, next: Iterator)
+  Yield(delta: IterationDelta, undo: Undo, next: Iterator)
   Instantiate(component: Component, next: fn(InstanceName) -> Iterator)
   Raise(reason: String)
 }
 
-pub type Change {
-  Change(
-    update: Update,
+pub type IterationDelta {
+  IterationDelta(
+    service_table: ServiceTable,
     dependency_values: List(#(ServiceKey, ServiceValue)),
   )
 }
@@ -287,9 +289,9 @@ pub opaque type Iterator {
 pub type Context {
   Context(
     name: InstanceName,
-    bindings: Table,
+    service_table: ServiceTableView,
     providers: Providers,
-    dep_values: Table,
+    dep_values: ServiceTableView,
   )
 }
 
@@ -299,11 +301,11 @@ pub fn owned_by(iterator: Iterator, owner: InstanceName) -> Iterator
 pub fn next(iterator: Iterator, ctx: Context) -> Option(Step)
 ```
 
-**M0：内核自驱。** 论文的 i 是 `Γ → Γ × (Γ → Γ) × Maybe(ℑ)`；M0 的 `effect.next` 返回 `Option(Step)`：`Some(Yield(change, undo, next))` 对应三元组 `(δ, h, Just i')`，`Some(Instantiate(component, next))` 对应 Def 52 的实例化迭代，`None` 对应 Nothing，`Some(Raise(reason))` 对应 p56 的 raise。内核规则自己消费迭代器，不需要外壳喂事件：L-Begin 只固化 resolution 进入 Loading；随后每轮对每个 Loading 实例算 `required_providers`——若与已提交 ω 偏离则中断加载（Land 分支调用一次 `next` 并应用 `Some(Yield)` 的 change/undo 或 `Some(Instantiate)` 的 O-Insert，`None` 为恒等；Abort 分支由 `abort_loading` 直接进入 Unloading，不调用 `next`、不应用结果）；若相等则调用一次 `next`：`Some(Yield(change, undo, next))` 走 L-Iter（自身 `Update` 为完整新表、依赖键新值写入提供者表、undo 与自动生成的依赖恢复项前插进累加器、`remaining := owned_by(next, name)`），`Some(Instantiate(component, next))` 走 L-Iter 实例化（插入子实例并把 `RetireInstance(child_name)` 前插进累加器、`remaining := owned_by(next(child_name), name)`），`None` 走 finish（θ→Active，按当前 bindings 全键发 Expose，**不携带 δ**），`Some(Raise)` 沿 p56 的 Failure 路径进入 Unloading（不应用该步 change/undo，error 作为 failure 留在实例）。终止探测使论文 L-Finish 拆成“应用 δ 的 L-Iter 步 + 探测到 `None` 的 finish 步”，是不满足论文 L-Finish 字面前提的编码改写（已确认为等价变换）；空迭代器首次 `next` 返回 `None` 则直接 Active 不发布任何键。`Update` 是实例自身 `bindings` 的**完整新表**而不是补丁：接受一步即替换；`changes.new` 构造即校验 `dom(table) ⊆ provides`，内核在接受前核对 `changes.matches_provides(update, p_n)`，不匹配即拒绝并原子回退。`Change` 的依赖键写入按 committed `providers` 定位提供者表、核对声明依赖键与当前键存在，撤回在 L-Unload 按栈顺序应用到整个 `Env`（自身表、提供者表、`RetireInstance` 子实例）。续体完全由闭包承担，没有 `IteratorId` 或字符串句柄，状态里保存的是真实函数。因此 Env 不以结构相等为等价：论文的 ≃ 对函数与迭代器是外延行为关系（Def 34，p24；Def 58，p39–40），当前测试以场景与不变量检查覆盖核心行为（实现选择，论文未规定）。
+**M0：内核自驱。** 论文的 i 是 `Γ → Γ × (Γ → Γ) × Maybe(ℑ)`；M0 的 `effect.next` 返回 `Option(Step)`：`Some(Yield(delta, undo, next))` 对应三元组 `(δ, h, Just i')`，`Some(Instantiate(component, next))` 对应 Def 52 的实例化迭代，`None` 对应 Nothing，`Some(Raise(reason))` 对应 p56 的 raise。内核规则自己消费迭代器，不需要外壳喂事件：L-Begin 只固化 resolution 进入 Loading；随后每轮对每个 Loading 实例算 `required_providers`——若与已提交 ω 偏离则中断加载（Land 分支调用一次 `next` 并应用 `Some(Yield)` 的 delta/undo 或 `Some(Instantiate)` 的 O-Insert，`None` 为恒等；Abort 分支由 `abort_loading` 直接进入 Unloading，不调用 `next`、不应用结果）；若相等则调用一次 `next`：`Some(Yield(delta, undo, next))` 走 L-Iter（`IterationDelta.service_table` 是完整新 `ServiceTable`、依赖键新值写入提供者表、undo 与自动生成的依赖恢复项前插进累加器、`remaining := owned_by(next, name)`），`Some(Instantiate(component, next))` 走 L-Iter 实例化（插入子实例并把 `RetireInstance(child_name)` 前插进累加器、`remaining := owned_by(next(child_name), name)`），`None` 走 finish（θ→Active，按当前 `service_table` 全键发 Expose，**不携带 δ**），`Some(Raise)` 沿 p56 的 Failure 路径进入 Unloading（不应用该步 delta/undo，error 作为 failure 留在实例）。终止探测使论文 L-Finish 拆成“应用 δ 的 L-Iter 步 + 探测到 `None` 的 finish 步”，是不满足论文 L-Finish 字面前提的编码改写（已确认为等价变换）；空迭代器首次 `next` 返回 `None` 则直接 Active 不发布任何键。`ServiceTable` 是实例自身服务表 `σ_n` 的**完整快照**而不是补丁：接受一步即替换；`values.verify(provides, raw)` 构造即校验 `dom(table) ⊆ provides`，内核在接受前再次按实例 `provides` 校验，不通过即拒绝并原子回退。`IterationDelta` 的依赖键新值按 committed `providers` 定位提供者表、核对声明依赖键与当前键存在，用 `values.set_value` 构造提供者新表，撤回在 L-Unload 按栈顺序应用到整个 `Env`（自身表、提供者表、`RetireInstance` 子实例）。续体完全由闭包承担，没有 `IteratorId` 或字符串句柄，状态里保存的是真实函数。因此 Env 不以结构相等为等价：论文的 ≃ 对函数与迭代器是外延行为关系（Def 34，p24；Def 58，p39–40），当前测试以场景与不变量检查覆盖核心行为（实现选择，论文未规定）。
 
-状态机可见性不变：提供键只在 finish 进入 Active 之后才并入 σ_γ 对外可见（Loading/Unloading 期间 bindings 可有值但不被解析；p33 式(46)）。目标解析偏离 ω 时，L-Divert 只把实例连同累加器路由到 Unloading，随后由 L-Unload 在 `¬has_dependents` 时 LIFO 应用累加器；它既不执行逆操作也不重启（p37）。对 Loading 中的迭代器：landing 分支调用一次 `effect.next` 并应用 `Some(Yield)` 的 change/undo 或 `Some(Instantiate)` 的 O-Insert 后进入 Unloading，探测到 `None` 视为恒等；abort 分支**不调用** `next`（bindings 不变、undo 不入栈、不插入子实例），对应论文 L-Divert 的 abort 前提 `(δ,h)=(γ,id_Γ)`（p37）。不采用“先调用后丢弃”：M0 纯闭包下状态确实不可区分，但 M1 的组件闭包可能持有副作用，多调一次会产生论文没有的可观察行为（p55）。论文的异步宿主是惯性宿主，只提供 landing 分支（§4.4 Asynchrony，p55），M1 遵循这一点；M0 同步模型两者都可由规则/驱动选择（实现选择，论文未规定）。
+状态机可见性不变：提供键只在 finish 进入 Active 之后才并入 σ_γ 对外可见（Loading/Unloading 期间 `service_table` 可有值但不被解析；p33 式(46)）。目标解析偏离 ω 时，L-Divert 只把实例连同累加器路由到 Unloading，随后由 L-Unload 在 `¬has_dependents` 时 LIFO 应用累加器；它既不执行逆操作也不重启（p37）。对 Loading 中的迭代器：landing 分支调用一次 `effect.next` 并应用 `Some(Yield)` 的 delta/undo 或 `Some(Instantiate)` 的 O-Insert 后进入 Unloading，探测到 `None` 视为恒等；abort 分支**不调用** `next`（`service_table` 不变、undo 不入栈、不插入子实例），对应论文 L-Divert 的 abort 前提 `(δ,h)=(γ,id_Γ)`（p37）。不采用“先调用后丢弃”：M0 纯闭包下状态确实不可区分，但 M1 的组件闭包可能持有副作用，多调一次会产生论文没有的可观察行为（p55）。论文的异步宿主是惯性宿主，只提供 landing 分支（§4.4 Asynchrony，p55），M1 遵循这一点；M0 同步模型两者都可由规则/驱动选择（实现选择，论文未规定）。
 
-**M1 接缝：外层 driver 与 host-applies-δ（实现选择，论文未规定）。** 论文的 Asynchrony 扩展把迭代与逆操作的结果视为 future（p55）；Alg 1 的 `execute(callback, guard)` 每步先查 guard 再 `await iter.next()`，把逆操作折成 `value ∘ inverse`（p59）；Alg 4–5 把组件 apply 绑定为 `fiber.apply`、以 target 是否变化决定 reload/unload 链（p62–63）。syrup 的 M1 照此把外部世界接上：内核仍是自驱的纯函数，外壳逐迭代驱动内核规则；每个 `Yield(change, undo, next)` 或 `Instantiate(component, next)` 之后，外壳执行 δ 描述的外部效应（起进程、拿 Subject、绑定端口等），把结果写回上下文 γ（下一轮由 `effect.new` 组装的 `Context(name, bindings, providers, dep_values)`），再让内核调下一次 `effect.next`。内核不执行 IO，只按纯函数推进状态机；外壳不决定生命周期，只落实每一步已经描述好的效应。需要宿主回执的效果（例如先起组件进程拿到 Subject，再把它写进 bindings 的 provide 表）拆成**请求步 + 应用步**两次迭代：请求步的 `update` 描述要做的外部动作，外壳执行后把句柄写回上下文；应用步再产出注册用的完整新 `Update` 表。这一模式由库侧 helper / 组合子（如 `request_then_apply`、`provide_service`、`register_tool`、`on_dispose` 等）封装“请求步 + 应用步”的模板（实现选择，论文未规定），组件作者用组合子拼装迭代器即可，因此不存在“组件作者更难写”的代价。
+**M1 接缝：外层 driver 与 host-applies-δ（实现选择，论文未规定）。** 论文的 Asynchrony 扩展把迭代与逆操作的结果视为 future（p55）；Alg 1 的 `execute(callback, guard)` 每步先查 guard 再 `await iter.next()`，把逆操作折成 `value ∘ inverse`（p59）；Alg 4–5 把组件 apply 绑定为 `fiber.apply`、以 target 是否变化决定 reload/unload 链（p62–63）。syrup 的 M1 照此把外部世界接上：内核仍是自驱的纯函数，外壳逐迭代驱动内核规则；每个 `Yield(delta, undo, next)` 或 `Instantiate(component, next)` 之后，外壳执行 δ 描述的外部效应（起进程、拿 Subject、绑定端口等），把结果写回上下文 γ（下一轮由 `effect.new` 组装的 `Context(name, service_table, providers, dep_values)`），再让内核调下一次 `effect.next`。内核不执行 IO，只按纯函数推进状态机；外壳不决定生命周期，只落实每一步已经描述好的效应。需要宿主回执的效果（例如先起组件进程拿到 Subject，再把它写进 `service_table` 的 provide 项）拆成**请求步 + 应用步**两次迭代：请求步的 `IterationDelta`（经 `ServiceTable` 表项/效应）描述要做的外部动作，外壳执行后把句柄写回上下文；应用步再产出注册用的完整新 `ServiceTable`。这一模式由库侧 helper / 组合子（如 `request_then_apply`、`provide_service`、`register_tool`、`on_dispose` 等）封装“请求步 + 应用步”的模板（实现选择，论文未规定），组件作者用组合子拼装迭代器即可，因此不存在“组件作者更难写”的代价。
 
 **step-ack 的定位。** 内核的事件契约只有编排事件 `Insert` / `InsertChild` / `InsertAnonymous` / `Retire` / `Remove`（§2.2、§5.2）；迭代由内核直接调用 `i` 表达，不是事件。M1 外壳在落实一步 δ 的外部效应时，可以与组件进程使用请求/回复确认（step-ack）：外壳等组件确认该外部动作完成后再把结果写回上下文、驱动下一次迭代。若保留 ack，它**仅是外壳内部的执行/背压协议**（实现选择，论文未规定），不是内核事件契约，也不构成论文 effect iterator 的中断边界——中断边界是 `i(γ)` 返回 Yield / Raise 的迭代边界本身（Def 17，p15；Alg 1，p59）。稳态数据面仍走异步消息 + reply Subject（§6.2），不经过迭代器。
 

@@ -11,16 +11,18 @@ import cane/kernel/instance.{
 }
 import cane/kernel/query
 import cane/model/changes.{
-  type Change, type Undo, type Update, Custom, Restore, RestoreDependency,
-  RetireInstance, UndeclaredKey, Withdraw, apply as apply_own_undo,
-  dependency_values, matches_provides, new as update_new,
-  provides as update_provides, set_value, table as update_table,
-  update as change_update,
+  type IterationDelta, type Undo, Custom, Restore, RestoreDependency,
+  RetireInstance, Withdraw, apply as apply_own_undo, dependency_values,
+  service_table as delta_service_table,
 }
-import cane/model/effect.{type Component}
+import cane/model/effect.{type Component, type Iterator, owned_by}
 import cane/model/identity.{type InstanceName, type ServiceKey, key_to_string}
 import cane/model/protocol.{type Error}
-import cane/model/values
+import cane/model/values.{
+  type Providers, type RawServiceTable, type ServiceTable, type ServiceValue,
+  UndeclaredKey, get_provider, same_providers, set_value, sorted_keys, to_raw,
+  verify,
+}
 import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -70,37 +72,14 @@ fn first_conflict(
   }
 }
 
-fn first_undeclared_key(
-  update: Update,
+fn validate_service_table(
   provides: List(ServiceKey),
-) -> ServiceKey {
-  let recorded = update_provides(update)
-  let candidates =
-    list.append(
-      list.filter(values.sorted_keys(update_table(update)), fn(key) {
-        !contains_key(provides, key)
-      }),
-      list.append(
-        list.filter(recorded, fn(key) { !contains_key(provides, key) }),
-        list.filter(provides, fn(key) { !contains_key(recorded, key) }),
-      ),
-    )
-  let assert [first, ..] = candidates
-  first
-}
-
-fn validate_update(
-  update: Update,
-  provides: List(ServiceKey),
+  table: ServiceTable,
   name: InstanceName,
-) -> Result(Update, Error) {
-  case matches_provides(update, provides) {
-    True -> Ok(update)
-    False ->
-      Error(protocol.UndeclaredKey(
-        name,
-        UndeclaredKey(key: first_undeclared_key(update, provides)),
-      ))
+) -> Result(ServiceTable, Error) {
+  case verify(provides, to_raw(table)) {
+    Ok(verified) -> Ok(verified)
+    Error(undeclared) -> Error(protocol.UndeclaredKey(name, undeclared))
   }
 }
 
@@ -148,10 +127,10 @@ fn validate_dependency_key(
 fn resolve_provider(
   env: Env,
   name: InstanceName,
-  providers: values.Providers,
+  providers: Providers,
   key: ServiceKey,
 ) -> Result(#(InstanceName, Entry), Error) {
-  case values.get(providers, key) {
+  case get_provider(providers, key) {
     Error(Nil) -> Error(protocol.UnboundDependency(name, key))
     Ok(provider_name) ->
       case env.find(env, provider_name) {
@@ -165,14 +144,14 @@ fn validate_dependency_writes(
   env: Env,
   name: InstanceName,
   deps: List(ServiceKey),
-  providers: values.Providers,
-  writes: List(#(ServiceKey, values.ServiceValue)),
+  providers: Providers,
+  writes: List(#(ServiceKey, ServiceValue)),
 ) -> Result(Nil, Error) {
   list.try_fold(writes, Nil, fn(_, write) {
     let #(key, _) = write
     use _ <- result.try(validate_dependency_key(key, deps, name))
     use #(_, entry) <- result.try(resolve_provider(env, name, providers, key))
-    let table = update_table(env.entry_data(entry).bindings)
+    let table = to_raw(env.entry_data(entry).service_table)
     case dict.has_key(table, key) {
       True -> Ok(Nil)
       False -> Error(protocol.UnboundDependency(name, key))
@@ -183,8 +162,8 @@ fn validate_dependency_writes(
 fn apply_dependency_writes(
   env: Env,
   name: InstanceName,
-  providers: values.Providers,
-  writes: List(#(ServiceKey, values.ServiceValue)),
+  providers: Providers,
+  writes: List(#(ServiceKey, ServiceValue)),
 ) -> Result(#(Env, List(Undo)), Error) {
   list.try_fold(writes, #(env, []), fn(state, write) {
     let #(current, undos) = state
@@ -196,19 +175,26 @@ fn apply_dependency_writes(
       key,
     ))
     let provider_data = env.entry_data(entry)
-    let current_table = update_table(provider_data.bindings)
+    let current_table = to_raw(provider_data.service_table)
     use old_value <- result.try(case dict.get(current_table, key) {
       Ok(old) -> Ok(old)
       Error(Nil) -> Error(protocol.UnboundDependency(name, key))
     })
     use updated <- result.try(
-      case set_value(provider_data.bindings, key, value) {
-        Ok(update) -> Ok(update)
+      case
+        set_value(
+          provider_data.provides,
+          provider_data.service_table,
+          key,
+          value,
+        )
+      {
+        Ok(table) -> Ok(table)
         Error(_) -> Error(protocol.UnboundDependency(name, key))
       },
     )
     use next_env <- result.try(
-      case env.set_update(current, provider_name, updated) {
+      case env.set_service_table(current, provider_name, updated) {
         Ok(next) -> Ok(next)
         Error(Nil) -> Error(protocol.UnboundDependency(name, key))
       },
@@ -217,17 +203,17 @@ fn apply_dependency_writes(
   })
 }
 
-fn apply_change(
+fn apply_delta(
   env: Env,
   name: InstanceName,
   data: InstanceData,
-  providers: values.Providers,
-  change: Change,
+  providers: Providers,
+  delta: IterationDelta,
   undo_step: Undo,
 ) -> Result(#(Env, InstanceData, List(Undo)), Error) {
-  let own_update = change_update(change)
-  let writes = dependency_values(change)
-  use accepted <- result.try(validate_update(own_update, data.provides, name))
+  let table = delta_service_table(delta)
+  let writes = dependency_values(delta)
+  use accepted <- result.try(validate_service_table(data.provides, table, name))
   use _ <- result.try(validate_undo(undo_step, data.provides, data.deps, name))
   use _ <- result.try(validate_dependency_writes(
     env,
@@ -242,17 +228,17 @@ fn apply_change(
     providers,
     writes,
   ))
-  let new_data = InstanceDataCtor(..data, bindings: accepted)
+  let new_data = InstanceDataCtor(..data, service_table: accepted)
   Ok(#(after_deps, new_data, list.append(dep_undos, [undo_step])))
 }
 
-fn require_bindings_empty(
+fn require_service_table_empty(
   data: InstanceData,
   name: InstanceName,
 ) -> Result(Nil, Error) {
-  case dict.is_empty(update_table(data.bindings)) {
+  case dict.is_empty(to_raw(data.service_table)) {
     True -> Ok(Nil)
-    False -> Error(protocol.BindingsNotEmpty(name))
+    False -> Error(protocol.ServiceTableNotEmpty(name))
   }
 }
 
@@ -267,13 +253,13 @@ fn require_retired(
 }
 
 fn require_target_equals(
-  target: Option(values.Providers),
-  required: values.Providers,
+  target: Option(Providers),
+  required: Providers,
   name: InstanceName,
 ) -> Result(Nil, Error) {
   case target {
     Some(current) ->
-      case values.same(current, required) {
+      case same_providers(current, required) {
         True -> Ok(Nil)
         False -> Error(protocol.TargetDrifted(name))
       }
@@ -282,13 +268,13 @@ fn require_target_equals(
 }
 
 fn require_target_differs(
-  target: Option(values.Providers),
-  required: values.Providers,
+  target: Option(Providers),
+  required: Providers,
   name: InstanceName,
 ) -> Result(Nil, Error) {
   case target {
     Some(current) ->
-      case values.same(current, required) {
+      case same_providers(current, required) {
         True -> Error(protocol.TargetUnchanged(name))
         False -> Ok(Nil)
       }
@@ -326,7 +312,7 @@ fn insert_with_parent(
     Some(#(key, other)) -> Error(protocol.DuplicateProvider(key, other))
     None -> Ok(Nil)
   })
-  let effect = effect.owned_by(component.effect, name)
+  let effect = owned_by(component.effect, name)
   let new_instance =
     instance_new(component.deps, component.provides, effect, parent)
   Ok(env.put_inactive(env, name, new_instance))
@@ -405,7 +391,7 @@ pub fn remove(env: Env, name: InstanceName) -> Result(Env, Error) {
   case dict.get(env.inactive, name) {
     Ok(instance) -> {
       use _ <- result.try(require_retired(instance.data, name))
-      use _ <- result.try(require_bindings_empty(instance.data, name))
+      use _ <- result.try(require_service_table_empty(instance.data, name))
       use _ <- result.try(case env.has_child(env, name) {
         True -> Error(protocol.RemovingWithChildren(name))
         False -> Ok(Nil)
@@ -434,7 +420,7 @@ pub fn start_loading(
     None -> Error(protocol.TargetUnavailable(name))
     Some(providers) -> {
       let phase =
-        LoadingPhase(effect.owned_by(instance.data.effect, name), [], providers)
+        LoadingPhase(owned_by(instance.data.effect, name), [], providers)
       let loading_instance = InstanceCtor(instance.data, phase)
       Ok(
         env.remove_inactive(env, name)
@@ -448,30 +434,30 @@ pub fn apply_step(
   env: Env,
   name: InstanceName,
   loading_instance: Instance(Loading),
-  change: Change,
+  delta: IterationDelta,
   undo_step: Undo,
-  next: effect.Iterator,
+  next: Iterator,
 ) -> Result(Env, Error) {
   let #(_, undo_stack, required) = loading_parts(loading_instance)
   use target <- result.try(query.required_providers(env, name))
   use _ <- result.try(require_target_equals(target, required, name))
-  use #(after_change, data, new_undos) <- result.try(apply_change(
+  use #(after_delta, data, new_undos) <- result.try(apply_delta(
     env,
     name,
     loading_instance.data,
     required,
-    change,
+    delta,
     undo_step,
   ))
   let phase =
     LoadingPhase(
-      effect.owned_by(next, name),
+      owned_by(next, name),
       list.append(new_undos, undo_stack),
       required,
     )
   let new_instance = InstanceCtor(data, phase)
   Ok(
-    env.remove_loading(after_change, name)
+    env.remove_loading(after_delta, name)
     |> env.put_loading(name, new_instance),
   )
 }
@@ -481,7 +467,7 @@ pub fn apply_instantiate(
   name: InstanceName,
   loading_instance: Instance(Loading),
   component: Component,
-  next: fn(InstanceName) -> effect.Iterator,
+  next: fn(InstanceName) -> Iterator,
 ) -> Result(Env, Error) {
   let #(_, undo_stack, required) = loading_parts(loading_instance)
   use target <- result.try(query.required_providers(env, name))
@@ -489,7 +475,7 @@ pub fn apply_instantiate(
   use #(with_child, child_name) <- result.try(instantiate(env, name, component))
   let phase =
     LoadingPhase(
-      effect.owned_by(next(child_name), name),
+      owned_by(next(child_name), name),
       [RetireInstance(child_name), ..undo_stack],
       required,
     )
@@ -509,8 +495,9 @@ pub fn complete_loading(
   use target <- result.try(query.required_providers(env, name))
   use _ <- result.try(require_target_equals(target, required, name))
   let actions =
-    update_table(instance.data.bindings)
-    |> values.sorted_keys
+    instance.data.service_table
+    |> to_raw
+    |> sorted_keys
     |> list.map(fn(key) { protocol.ExposeService(key, name) })
   let active = InstanceCtor(instance.data, ActivePhase(undo_stack, required))
   Ok(#(env.remove_loading(env, name) |> env.put_active(name, active), actions))
@@ -520,7 +507,7 @@ pub fn interrupt_loading(
   env: Env,
   name: InstanceName,
   instance: Instance(Loading),
-  landed: Option(#(Change, Undo)),
+  landed: Option(#(IterationDelta, Undo)),
 ) -> Result(Env, Error) {
   let #(_, undo_stack, required) = loading_parts(instance)
   use target <- result.try(query.required_providers(env, name))
@@ -531,13 +518,13 @@ pub fn interrupt_loading(
         InstanceCtor(instance.data, UnloadingPhase(undo_stack, required))
       Ok(env.remove_loading(env, name) |> env.put_unloading(name, unloading))
     }
-    Some(#(change, undo_step)) -> {
-      use #(after_change, data, new_undos) <- result.try(apply_change(
+    Some(#(delta, undo_step)) -> {
+      use #(after_delta, data, new_undos) <- result.try(apply_delta(
         env,
         name,
         instance.data,
         required,
-        change,
+        delta,
         undo_step,
       ))
       let unloading =
@@ -546,7 +533,7 @@ pub fn interrupt_loading(
           UnloadingPhase(list.append(new_undos, undo_stack), required),
         )
       Ok(
-        env.remove_loading(after_change, name)
+        env.remove_loading(after_delta, name)
         |> env.put_unloading(name, unloading),
       )
     }
@@ -591,8 +578,9 @@ pub fn stop_providing(
   use target <- result.try(query.required_providers(env, name))
   use _ <- result.try(require_target_differs(target, required, name))
   let actions =
-    update_table(instance.data.bindings)
-    |> values.sorted_keys
+    instance.data.service_table
+    |> to_raw
+    |> sorted_keys
     |> list.map(fn(key) { protocol.UnexposeService(key, name) })
   let unloading =
     InstanceCtor(instance.data, UnloadingPhase(undo_stack, required))
@@ -605,10 +593,10 @@ pub fn stop_providing(
 fn apply_unload_undo(
   env: Env,
   name: InstanceName,
-  providers: values.Providers,
-  own_table: values.Table,
+  providers: Providers,
+  own_table: RawServiceTable,
   undo: Undo,
-) -> Result(#(Env, values.Table), Error) {
+) -> Result(#(Env, RawServiceTable), Error) {
   case undo {
     RestoreDependency(key, value) -> {
       use #(provider_name, entry) <- result.try(resolve_provider(
@@ -619,13 +607,20 @@ fn apply_unload_undo(
       ))
       let provider_data = env.entry_data(entry)
       use updated <- result.try(
-        case set_value(provider_data.bindings, key, value) {
-          Ok(update) -> Ok(update)
+        case
+          set_value(
+            provider_data.provides,
+            provider_data.service_table,
+            key,
+            value,
+          )
+        {
+          Ok(table) -> Ok(table)
           Error(_) -> Error(protocol.UndeclaredUndoKey(name, key))
         },
       )
       use next_env <- result.try(
-        case env.set_update(env, provider_name, updated) {
+        case env.set_service_table(env, provider_name, updated) {
           Ok(next) -> Ok(next)
           Error(Nil) -> Error(protocol.UndeclaredUndoKey(name, key))
         },
@@ -650,18 +645,19 @@ pub fn finish_unloading(
   use #(after_undo, own_table) <- result.try(
     list.try_fold(
       undo_stack,
-      #(env, update_table(instance.data.bindings)),
+      #(env, to_raw(instance.data.service_table)),
       fn(state, undo) {
         let #(current_env, current_table) = state
         apply_unload_undo(current_env, name, providers, current_table, undo)
       },
     ),
   )
-  use wrapped <- result.try(case update_new(instance.data.provides, own_table) {
-    Ok(update) -> Ok(update)
-    Error(UndeclaredKey(key)) -> Error(protocol.UndeclaredUndoKey(name, key))
+  use verified <- result.try(case verify(instance.data.provides, own_table) {
+    Ok(table) -> Ok(table)
+    Error(UndeclaredKey(key: key)) ->
+      Error(protocol.UndeclaredUndoKey(name, key))
   })
-  let data = InstanceDataCtor(..instance.data, bindings: wrapped)
+  let data = InstanceDataCtor(..instance.data, service_table: verified)
   let inactive = InstanceCtor(data, InactivePhase)
   let actions =
     list.append(

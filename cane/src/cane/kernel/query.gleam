@@ -6,11 +6,12 @@ import cane/kernel/instance.{
   type Active, type Inactive, type Instance, type InstanceData, active_parts,
   loading_parts, unloading_parts,
 }
-import cane/model/changes
 import cane/model/effect.{type Context}
 import cane/model/identity.{type InstanceName, type ServiceKey, name_to_string}
 import cane/model/protocol.{type Error, UnknownInstance}
-import cane/model/values.{type Providers, type ServiceValue, type Table}
+import cane/model/values.{
+  type Providers, type ServiceTableView, type ServiceValue,
+}
 import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -27,18 +28,19 @@ fn sorted_entries(
   })
 }
 
-pub fn visible_services(env: Env) -> Table {
+pub fn visible_services(env: Env) -> ServiceTableView {
   sorted_entries(env.active)
   |> list.fold(dict.new(), fn(services, entry) {
-    dict.merge(services, changes.table(entry.1.data.bindings))
+    dict.merge(services, values.to_raw(entry.1.data.service_table))
   })
+  |> values.from_raw
 }
 
 pub fn provider_of(env: Env, key: ServiceKey) -> Option(InstanceName) {
   case
     sorted_entries(env.active)
     |> list.find(fn(entry) {
-      dict.has_key(changes.table(entry.1.data.bindings), key)
+      dict.has_key(values.to_raw(entry.1.data.service_table), key)
     })
   {
     Ok(entry) -> Some(entry.0)
@@ -48,11 +50,11 @@ pub fn provider_of(env: Env, key: ServiceKey) -> Option(InstanceName) {
 
 pub fn deps_satisfied(env: Env, deps: List(ServiceKey)) -> Bool {
   let services = visible_services(env)
-  list.all(deps, fn(key) { dict.has_key(services, key) })
+  list.all(deps, fn(key) { values.has_key(services, key) })
 }
 
 fn providers_for_deps(env: Env, deps: List(ServiceKey)) -> Providers {
-  list.fold(deps, dict.new(), fn(providers, key) {
+  list.fold(deps, values.empty_providers(), fn(providers, key) {
     case provider_of(env, key) {
       Some(provider) -> dict.insert(providers, key, provider)
       None -> providers
@@ -124,7 +126,7 @@ fn provider_is(
   key: ServiceKey,
   target: InstanceName,
 ) -> Bool {
-  case values.get(providers, key) {
+  case values.get_provider(providers, key) {
     Ok(provider) -> provider == target
     Error(Nil) -> False
   }
@@ -152,7 +154,7 @@ fn active_settled(env: Env, instance: Instance(Active)) -> Bool {
     None -> {
       let #(_, providers) = active_parts(instance)
       case required_providers_for(env, instance.data) {
-        Some(required) -> values.same(required, providers)
+        Some(required) -> values.same_providers(required, providers)
         None -> False
       }
     }
@@ -182,26 +184,26 @@ fn dep_value(
   key: ServiceKey,
   providers: Providers,
 ) -> Result(ServiceValue, Nil) {
-  use provider_name <- result.try(values.get(providers, key))
+  use provider_name <- result.try(values.get_provider(providers, key))
   use entry <- result.try(find_entry(env, provider_name))
-  use value <- result.try(dict.get(
-    changes.table(entry_data(entry).bindings),
-    key,
-  ))
-  Ok(value)
+  case values.get(values.view(entry_data(entry).service_table), key) {
+    Some(value) -> Ok(value)
+    None -> Error(Nil)
+  }
 }
 
 pub fn dep_values(
   env: Env,
   deps: List(ServiceKey),
   providers: Providers,
-) -> Table {
-  list.fold(deps, dict.new(), fn(values, key) {
+) -> ServiceTableView {
+  list.fold(deps, dict.new(), fn(values_by_key, key) {
     case dep_value(env, key, providers) {
-      Ok(value) -> dict.insert(values, key, value)
-      Error(Nil) -> values
+      Ok(value) -> dict.insert(values_by_key, key, value)
+      Error(Nil) -> values_by_key
     }
   })
+  |> values.from_raw
 }
 
 pub fn context_for(
@@ -215,7 +217,7 @@ pub fn context_for(
       let data = entry_data(entry)
       Ok(effect.new(
         name,
-        changes.table(data.bindings),
+        values.view(data.service_table),
         providers,
         dep_values(env, data.deps, providers),
       ))

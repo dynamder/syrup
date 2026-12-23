@@ -3,8 +3,8 @@ import cane/kernel/instance.{
   type Unloading, Child, Instance as InstanceCtor,
   InstanceData as InstanceDataCtor, Root,
 }
-import cane/model/changes.{type Update}
 import cane/model/identity.{type InstanceName, generated, name_to_string}
+import cane/model/values.{type ServiceTable}
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -180,33 +180,48 @@ pub fn remove_unloading(env: Env, name: InstanceName) -> Env {
   Env(..env, unloading: dict.delete(env.unloading, name))
 }
 
-fn with_update(instance: Instance(phase), update: Update) -> Instance(phase) {
+fn with_service_table(
+  instance: Instance(phase),
+  service_table: ServiceTable,
+) -> Instance(phase) {
   case instance {
     InstanceCtor(data, phase) ->
-      InstanceCtor(InstanceDataCtor(..data, bindings: update), phase)
+      InstanceCtor(
+        InstanceDataCtor(..data, service_table: service_table),
+        phase,
+      )
   }
 }
 
-/// 替换指定实例的 Update，保持其生命周期阶段不变。
-pub fn set_update(
+/// 替换指定实例的 ServiceTable，保持其生命周期阶段不变。
+pub fn set_service_table(
   env: Env,
   name: InstanceName,
-  update: Update,
+  service_table: ServiceTable,
 ) -> Result(Env, Nil) {
   case dict.get(env.inactive, name) {
-    Ok(instance) -> Ok(put_inactive(env, name, with_update(instance, update)))
+    Ok(instance) ->
+      Ok(put_inactive(env, name, with_service_table(instance, service_table)))
     Error(Nil) ->
       case dict.get(env.loading, name) {
         Ok(instance) ->
-          Ok(put_loading(env, name, with_update(instance, update)))
+          Ok(put_loading(env, name, with_service_table(instance, service_table)))
         Error(Nil) ->
           case dict.get(env.active, name) {
             Ok(instance) ->
-              Ok(put_active(env, name, with_update(instance, update)))
+              Ok(put_active(
+                env,
+                name,
+                with_service_table(instance, service_table),
+              ))
             Error(Nil) ->
               case dict.get(env.unloading, name) {
                 Ok(instance) ->
-                  Ok(put_unloading(env, name, with_update(instance, update)))
+                  Ok(put_unloading(
+                    env,
+                    name,
+                    with_service_table(instance, service_table),
+                  ))
                 Error(Nil) -> Error(Nil)
               }
           }

@@ -23,8 +23,14 @@ pub type ServiceKey =
 pub type ServiceValue =
   values.ServiceValue
 
-pub type Table =
-  values.Table
+pub type RawServiceTable =
+  values.RawServiceTable
+
+pub type ServiceTable =
+  values.ServiceTable
+
+pub type ServiceTableView =
+  values.ServiceTableView
 
 pub type Providers =
   values.Providers
@@ -32,14 +38,11 @@ pub type Providers =
 pub type Undo =
   changes.Undo
 
-pub type Update =
-  changes.Update
-
-pub type Change =
-  changes.Change
+pub type IterationDelta =
+  changes.IterationDelta
 
 pub type UndeclaredKey =
-  changes.UndeclaredKey
+  values.UndeclaredKey
 
 pub type Context =
   effect.Context

@@ -42,7 +42,7 @@ fn required_for(env_state: env.Env, name: String) -> values.Providers {
 
 pub fn visible_services_and_providers_test() {
   let env_state = active_pair()
-  assert query.visible_services(env_state)
+  assert values.view_to_raw(query.visible_services(env_state))
     == fixtures.table([
       #("ns/d", "d-value"),
       #("ns/c", "c-value"),
@@ -52,8 +52,11 @@ pub fn visible_services_and_providers_test() {
   assert query.deps_satisfied(env_state, fixtures.keys(["ns/d"]))
   assert query.provider_of(env_state, fixtures.key("ns/missing")) == None
   assert query.required_providers(env_state, fixtures.name("provider"))
-    == Ok(Some(values.empty()))
-  assert values.get(required_for(env_state, "consumer"), fixtures.key("ns/d"))
+    == Ok(Some(values.empty_providers()))
+  assert values.get_provider(
+      required_for(env_state, "consumer"),
+      fixtures.key("ns/d"),
+    )
     == Ok(fixtures.name("provider"))
   assert query.required_providers(env_state, fixtures.name("missing"))
     == Error(UnknownInstance(fixtures.name("missing")))
@@ -79,7 +82,8 @@ pub fn dependents_and_settled_test() {
     )
   assert query.is_settled(pending)
   assert query.required_providers(pending, fixtures.name("pending")) == Ok(None)
-  assert query.visible_services(pending) == query.visible_services(env_state)
+  assert values.view_to_raw(query.visible_services(pending))
+    == values.view_to_raw(query.visible_services(env_state))
 }
 
 pub fn context_reads_dependency_values_test() {
@@ -88,9 +92,10 @@ pub fn context_reads_dependency_values_test() {
   let assert Ok(ctx) =
     query.context_for(env_state, fixtures.name("consumer"), required)
   assert effect.name(ctx) == fixtures.name("consumer")
-  assert effect.bindings(ctx) == fixtures.table([#("ns/c", "c-value")])
+  assert values.view_to_raw(effect.service_table(ctx))
+    == fixtures.table([#("ns/c", "c-value")])
   assert effect.dep_value(ctx, fixtures.key("ns/d"))
     == Some(fixtures.value("d-value"))
   assert effect.dep_value(ctx, fixtures.key("ns/c")) == None
-  assert dict.size(effect.dep_values(ctx)) == 1
+  assert dict.size(values.view_to_raw(effect.dep_values(ctx))) == 1
 }

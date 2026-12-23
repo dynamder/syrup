@@ -47,7 +47,7 @@ fn target_is_current(
   required: values.Providers,
 ) -> Bool {
   case target {
-    Some(current) -> values.same(current, required)
+    Some(current) -> values.same_providers(current, required)
     None -> False
   }
 }
@@ -129,12 +129,12 @@ fn probe_equal_target(
   use ctx <- result.try(query.context_for(env, name, required))
   case effect.next(remaining, ctx) {
     None -> operations.complete_loading(env, name, instance)
-    Some(Yield(change, undo, next)) -> {
+    Some(Yield(delta, undo, next)) -> {
       use next_env <- result.try(operations.apply_step(
         env,
         name,
         instance,
-        change,
+        delta,
         undo,
         next,
       ))
@@ -187,12 +187,12 @@ fn probe_interrupted_target(
           ))
           Ok(#(next_env, []))
         }
-        Some(Yield(change, undo, _)) -> {
+        Some(Yield(delta, undo, _)) -> {
           use next_env <- result.try(operations.interrupt_loading(
             env,
             name,
             instance,
-            Some(#(change, undo)),
+            Some(#(delta, undo)),
           ))
           Ok(#(next_env, []))
         }

@@ -1,7 +1,7 @@
 import cane/model/changes
 import cane/model/effect.{type Iterator}
 import cane/model/identity.{type InstanceName, type ServiceKey}
-import cane/model/values.{type Providers}
+import cane/model/values.{type Providers, type ServiceTable, empty_service_table}
 import gleam/option.{type Option, None}
 
 pub type Inactive {
@@ -31,7 +31,7 @@ pub type InstanceData {
     provides: List(ServiceKey),
     effect: Iterator,
     parent: Parent,
-    bindings: changes.Update,
+    service_table: ServiceTable,
     retired: Bool,
     failure: Option(String),
   )
@@ -53,7 +53,7 @@ pub fn new(
       provides: provides,
       effect: effect,
       parent: parent,
-      bindings: changes.empty(provides),
+      service_table: empty_service_table(),
       retired: False,
       failure: None,
     ),
