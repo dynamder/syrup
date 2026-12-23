@@ -485,7 +485,7 @@ fn assert_move_accepted(move: Move, actions: List(Action)) -> Nil {
           case is_lifecycle_rule(rule) {
             True ->
               panic as {
-                "驱动判定表与内核不一致: move="
+                "driver decision table disagrees with the kernel: move="
                 <> describe_move(move)
                 <> " error="
                 <> describe_error(error)

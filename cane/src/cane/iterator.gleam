@@ -46,9 +46,11 @@ pub fn next(iterator: Iterator, ctx: Context) -> Option(Step) {
         Some(owner_name) ->
           case owner_name == context.name(ctx) {
             True -> next(ctx)
-            False -> panic as "iterator.next: 上下文名字与迭代器 owner 不一致"
+            False ->
+              panic as "iterator.next: context name does not match iterator owner"
           }
-        None -> panic as "iterator.next: 迭代器未绑定 owner，先调用 owned_by"
+        None ->
+          panic as "iterator.next: iterator has no owner bound; call owned_by first"
       }
   }
 }
