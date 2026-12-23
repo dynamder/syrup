@@ -16,7 +16,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
-pub type DivertBranch {
+pub type InterruptBranch {
   Land
   Abort
 }
@@ -150,13 +150,13 @@ fn probe_equal_target(
   }
 }
 
-fn probe_diverted_target(
+fn probe_interrupted_target(
   env: Env,
   name: InstanceName,
   instance: Instance(Loading),
   remaining: effect.Iterator,
   required: values.Providers,
-  branch: DivertBranch,
+  branch: InterruptBranch,
 ) -> Result(#(Env, List(protocol.Action)), Error) {
   case branch {
     Abort -> {
@@ -201,7 +201,7 @@ fn probe_diverted_target(
 fn probe_one(
   env: Env,
   name: InstanceName,
-  branch: DivertBranch,
+  branch: InterruptBranch,
 ) -> Result(#(Env, List(protocol.Action)), Error) {
   case dict.get(env.loading, name) {
     Error(Nil) -> Ok(#(env, []))
@@ -211,7 +211,7 @@ fn probe_one(
       case target_is_current(target, required) {
         True -> probe_equal_target(env, name, instance, remaining, required)
         False ->
-          probe_diverted_target(
+          probe_interrupted_target(
             env,
             name,
             instance,
@@ -238,7 +238,7 @@ fn begin_phase(env: Env) -> Result(#(Env, List(protocol.Action)), Error) {
 
 fn probe_phase(
   env: Env,
-  branch: DivertBranch,
+  branch: InterruptBranch,
 ) -> Result(#(Env, List(protocol.Action)), Error) {
   apply_names(sorted_names(env.loading), env, fn(current, name) {
     probe_one(current, name, branch)
@@ -247,7 +247,7 @@ fn probe_phase(
 
 fn run_round(
   env: Env,
-  branch: DivertBranch,
+  branch: InterruptBranch,
 ) -> Result(#(Env, List(protocol.Action)), Error) {
   use #(after_leave, leave_actions) <- result.try(leave_phase(env))
   use #(after_unload, unload_actions) <- result.try(unload_phase(after_leave))
@@ -267,7 +267,7 @@ fn run_round(
 
 fn settle_loop(
   env: Env,
-  branch: DivertBranch,
+  branch: InterruptBranch,
   fuel: Int,
   rounds: Int,
   actions: List(protocol.Action),
@@ -292,7 +292,7 @@ fn settle_loop(
 
 fn stabilize_checked(
   env: Env,
-  branch: DivertBranch,
+  branch: InterruptBranch,
   fuel: Int,
 ) -> Result(#(Env, List(protocol.Action)), Error) {
   settle_loop(env, branch, fuel, 0, [])
@@ -301,7 +301,7 @@ fn stabilize_checked(
 pub fn step_with(
   env: Env,
   event: Event,
-  branch: DivertBranch,
+  branch: InterruptBranch,
   fuel: Int,
 ) -> #(Env, List(protocol.Action)) {
   case apply_event(env, event) {

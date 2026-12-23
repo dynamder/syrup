@@ -74,5 +74,5 @@ pub type Action =
 pub type Violation =
   invariant.Violation
 
-pub type DivertBranch =
-  step.DivertBranch
+pub type InterruptBranch =
+  step.InterruptBranch

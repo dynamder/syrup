@@ -6,7 +6,7 @@
 
 | 路径 | 职责 |
 |---|---|
-| `cane/src/cane.gleam` | 只做公共类型别名：`InvalidName`/`InstanceName`、`InvalidKey`/`ServiceKey`、`ServiceValue`、`Table`/`Providers`、`Undo`/`Update`/`UndeclaredKey`、`Context`/`Step`/`Iterator`/`Component`、`Parent`/`InstanceData`/`Instance`、`Env`、`Event`/`Error`/`Action`、`Violation`、`DivertBranch` |
+| `cane/src/cane.gleam` | 只做公共类型别名：`InvalidName`/`InstanceName`、`InvalidKey`/`ServiceKey`、`ServiceValue`、`Table`/`Providers`、`Undo`/`Update`/`UndeclaredKey`、`Context`/`Step`/`Iterator`/`Component`、`Parent`/`InstanceData`/`Instance`、`Env`、`Event`/`Error`/`Action`、`Violation`、`InterruptBranch` |
 | `cane/src/cane/model/` | 数据与接口层：标识、值、更新/撤回、effect、协议 |
 | `cane/src/cane/kernel/` | 内核：实例、环境、查询、状态转换、驱动循环、不变量检查 |
 | `cane/test/cane_test.gleam` | `gleeunit.main()` |
@@ -44,7 +44,7 @@
 | `kernel/env` | `Env`（按阶段分 `inactive`/`loading`/`active`/`unloading` 四张表，加 `next_generated`）、`Entry`；`empty`/`find`/`has_name`/`has_child`/`all_entries`/按阶段 put·remove/`next_name` |
 | `kernel/query` | 只读查询：`visible_services`/`provider_of`/`deps_satisfied`/`required_providers`/`entry_providers`/`has_dependents`/`is_settled`/`dep_values`/`context_for`/`is_installed` |
 | `kernel/operations` | 状态转换：`insert`/`insert_anonymous`/`retire`/`remove`，加载阶段 `start_loading`/`apply_step`/`complete_loading`/`interrupt_loading`/`abort_loading`/`fail_loading`，停供 `stop_providing`/`finish_unloading` |
-| `kernel/step` | `DivertBranch`（`Land`/`Abort`）、`step`/`step_with`、内部轮次调度 |
+| `kernel/step` | `InterruptBranch`（`Land`/`Abort`）、`step`/`step_with`、内部轮次调度 |
 | `kernel/invariant` | `Violation`（`ParentMissing`/`ProvisionOverlap`/`CommittedNotTotal`/`CommittedTargetMissing`/`CommittedTargetInactive`）、`violations` |
 
 opaque 只用于必须守护构造不变量的类型：`InstanceName`/`ServiceKey`（构造即校验）、`ServiceValue`、`Update`（保证 `dom(σ_n) ⊆ p_n` 只能经校验入口成立；`InstanceData.bindings` 直接存 `Update`，不再维护第二份 `Bindings`）、`Context`（只能经 `effect.new` 或 `query.context_for` 装配）、`Iterator`（owner 校验，`effect.next` 只接受与 owner 同名的 Context）。
