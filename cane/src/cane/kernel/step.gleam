@@ -177,13 +177,13 @@ fn probe_equal_target(
   )
   case next_step {
     None -> operations.complete_loading(env, id, instance)
-    Some(Yield(delta, undo, next)) -> {
+    Some(Yield(delta, custom, next)) -> {
       use next_env <- result.try(operations.apply_step(
         env,
         id,
         instance,
         delta,
-        undo,
+        custom,
         next,
       ))
       Ok(#(next_env, []))
@@ -237,12 +237,12 @@ fn probe_interrupted_target(
           ))
           Ok(#(next_env, []))
         }
-        Some(Yield(delta, undo, _)) -> {
+        Some(Yield(delta, custom, _)) -> {
           use next_env <- result.try(operations.interrupt_loading(
             env,
             id,
             instance,
-            Some(#(delta, undo)),
+            Some(#(delta, custom)),
           ))
           Ok(#(next_env, []))
         }

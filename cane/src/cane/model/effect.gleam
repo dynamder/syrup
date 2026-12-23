@@ -1,14 +1,15 @@
-import cane/model/changes.{type IterationDelta, type Undo}
+import cane/model/changes.{type IterationDelta}
 import cane/model/identity.{type InstanceId, type ServiceKey}
 import gleam/option.{type Option, None, Some}
 
 /// 一次迭代的结果。
 pub type IterationStep {
-  /// 本步构造的新状态数据（IterationDelta）、撤回见证与下一步迭代器
+  /// 本步构造的新状态数据（IterationDelta）、可选的 Custom 补偿与下一步迭代器
   /// （终止传 done()）。
-  Yield(delta: IterationDelta, undo: Undo, next: Iterator)
+  Yield(delta: IterationDelta, custom: Option(fn() -> Nil), next: Iterator)
   /// 实例化一个子组件（Def 52）：内核按 O-Insert 在新鲜名字上插入，parent 为
-  /// 当前实例，并把抽到的身份交给 continuation；撤回见证固定为对子实例的 O-Retire。
+  /// 当前实例，并把抽到的身份交给 continuation；实例化子实例的撤销由内核推导为
+  /// 对该子实例的退役（RetireInstance）。
   Instantiate(component: Component, next: fn(InstanceId) -> Iterator)
   /// 本步失败并携带原因。
   Raise(reason: String)

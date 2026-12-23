@@ -293,30 +293,28 @@ pub fn interrupt_loading_abort_keeps_state_test() {
 pub fn interrupt_loading_land_keeps_step_for_rollback_test() {
   let #(env_state, b_loading) = loading_consumer_with_changed_target()
   let #(remaining, _, _) = loading_parts(b_loading)
-  let assert Ok(Some(effect.Yield(delta, undo, _))) =
+  let assert Ok(Some(effect.Yield(delta, custom, _))) =
     effect.next(remaining, fixtures.id("B"))
   let assert Ok(env_state) =
     operations.interrupt_loading(
       env_state,
       fixtures.id("B"),
       b_loading,
-      Some(#(delta, undo)),
+      Some(#(delta, custom)),
     )
   let unloading = unloading_instance(env_state, fixtures.id("B"))
   let #(undo_stack, _) = unloading_parts(unloading)
-  assert undo_stack == [undo]
+  assert case undo_stack {
+    [changes.Withdraw(key)] -> key == fixtures.key("ns/b")
+    _ -> False
+  }
   assert fixtures.read_table(values.to_raw(unloading.data.service_table))
     == fixtures.read_table(fixtures.table([#("ns/b", "b1")]))
   let assert Ok(#(env_state, actions)) =
     operations.finish_unloading(env_state, fixtures.id("B"), unloading)
   let inactive = inactive_instance(env_state, fixtures.id("B"))
   assert dict.is_empty(values.to_raw(inactive.data.service_table))
-  assert list.any(actions, fn(act) {
-    case act {
-      protocol.RunUndo(_, _) -> True
-      _ -> False
-    }
-  })
+  assert actions == [protocol.StopComponent(fixtures.id("B"))]
 }
 
 pub fn invariant_detects_provider_overlap_test() {
@@ -348,11 +346,9 @@ pub fn dependency_value_write_and_undo_test() {
       [fixtures.key("ns/d")],
       [fixtures.key("ns/c")],
       [
-        #(
-          fixtures.table([#("ns/c", "c1")]),
-          [#(fixtures.key("ns/d"), fixtures.entry("d1"))],
-          changes.Withdraw(fixtures.key("ns/c")),
-        ),
+        #(fixtures.table([#("ns/c", "c1")]), [
+          #(fixtures.key("ns/d"), fixtures.entry("d1")),
+        ]),
       ],
     )
   let #(env_state, actions) = insert(env_state, "C", consumer)
@@ -395,11 +391,7 @@ pub fn dependency_reads_follow_previous_writes_test() {
     changes.delta(service_table, [#(fixtures.key("ns/d"), fixtures.entry("d1"))])
   let iter =
     effect.from_fn(fn() {
-      Some(effect.Yield(
-        first,
-        changes.Withdraw(fixtures.key("ns/c")),
-        effect.from_fn(fn() { None }),
-      ))
+      Some(effect.Yield(first, None, effect.from_fn(fn() { None })))
     })
   let consumer =
     fixtures.component_with_effect([fixtures.key("ns/d")], provides, iter)
@@ -436,7 +428,7 @@ pub fn instantiate_child_and_retire_cascade_test() {
               values.verify(parent_provides, fixtures.table([#("ns/p", raw)]))
             Some(effect.Yield(
               changes.table_only(service_table),
-              changes.Withdraw(fixtures.key("ns/p")),
+              None,
               effect.done(),
             ))
           })
@@ -537,7 +529,10 @@ pub fn interrupt_instantiation_land_inserts_child_for_retire_test() {
   assert env.has_instance(env_state, child_id)
   let p_unloading = unloading_instance(env_state, fixtures.id("P"))
   let #(undo_stack, _) = unloading_parts(p_unloading)
-  assert undo_stack == [changes.RetireInstance(child_id)]
+  assert case undo_stack {
+    [changes.RetireInstance(got)] -> got == child_id
+    _ -> False
+  }
   let assert Ok(#(env_state, _)) =
     operations.finish_unloading(env_state, fixtures.id("P"), p_unloading)
   let child_after = inactive_instance(env_state, child_id)
@@ -547,11 +542,9 @@ pub fn interrupt_instantiation_land_inserts_child_for_retire_test() {
 pub fn undeclared_dependency_write_is_rejected_test() {
   let bad =
     fixtures.component_with_deltas([], [fixtures.key("ns/c")], [
-      #(
-        fixtures.table([#("ns/c", "c1")]),
-        [#(fixtures.key("ns/x"), fixtures.entry("x"))],
-        changes.Withdraw(fixtures.key("ns/c")),
-      ),
+      #(fixtures.table([#("ns/c", "c1")]), [
+        #(fixtures.key("ns/x"), fixtures.entry("x")),
+      ]),
     ])
   let #(env_state, actions) =
     step.step(env.empty(), protocol.Insert(fixtures.id("C"), bad), 20)

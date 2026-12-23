@@ -16,7 +16,7 @@ pub fn undo_apply_test() {
       Restore(fixtures.key("ns/a"), fixtures.entry("1")),
     )
   assert fixtures.read_table(restored) == fixtures.read_table(original)
-  let custom = changes.apply(original, Custom("noop"))
+  let custom = changes.apply(original, Custom(fn() { Nil }))
   assert fixtures.read_table(custom) == fixtures.read_table(original)
   let changed = fixtures.table([#("ns/a", "2")])
   let restored_one =

@@ -118,11 +118,7 @@ pub fn read_passes_metadata_to_entry_test() {
     values.verify([shared], fixtures.entry_table([#("ns/echo", echo_entry)]))
   let provider_iter =
     effect.from_fn(fn() {
-      Some(effect.Yield(
-        changes.table_only(table),
-        changes.Withdraw(shared),
-        effect.done(),
-      ))
+      Some(effect.Yield(changes.table_only(table), None, effect.done()))
     })
   let provider = fixtures.component_with_effect([], [shared], provider_iter)
   let env_state =

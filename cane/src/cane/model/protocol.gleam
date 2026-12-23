@@ -1,4 +1,3 @@
-import cane/model/changes
 import cane/model/effect.{type Component}
 import cane/model/identity.{type InstanceId, type Namespace, type ServiceKey}
 import cane/model/values
@@ -28,7 +27,6 @@ pub type Error {
   DependencyKeyRemoval(InstanceId, ServiceKey)
   UnboundDependency(InstanceId, ServiceKey)
   ProviderViewNotBound(InstanceId)
-  InvalidUndo(InstanceId)
   SelfDependency(InstanceId, ServiceKey)
   DependencyCycle(InstanceId, ServiceKey)
   StepLimitExceeded
@@ -52,7 +50,7 @@ pub type ReadError {
 pub type Action {
   ExposeService(key: ServiceKey, provider: InstanceId)
   UnexposeService(key: ServiceKey, provider: InstanceId)
-  RunUndo(id: InstanceId, undo: changes.Undo)
+  RunCustom(id: InstanceId, callback: fn() -> Nil)
   StopComponent(id: InstanceId)
   Reject(error: Error)
 }

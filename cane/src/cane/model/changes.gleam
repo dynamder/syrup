@@ -46,15 +46,18 @@ pub fn dependency_entries(
   }
 }
 
-/// 一步迭代的撤回见证，也是 undo 栈的元素。
+/// 撤销栈元素：内核从旧表推导的 Env 逆，或组件提供的 Custom 补偿。
 pub type Undo {
+  /// 移除本步新增的自身服务键。
   Withdraw(ServiceKey)
+  /// 恢复本步改写或删除的自身服务条目。
   Restore(ServiceKey, ServiceEntry)
-  /// 把依赖键恢复到提供者服务表中的旧条目（由内核为依赖值变更生成或组件显式给出）。
+  /// 恢复依赖键在提供者服务表中的旧条目。
   RestoreDependency(ServiceKey, ServiceEntry)
-  /// 撤回一次实例化：对子实例执行 O-Retire（仅内核生成）。
+  /// 退役本步实例化的子实例。
   RetireInstance(InstanceId)
-  Custom(String)
+  /// 组件自定义补偿；由 runtime 在卸载时执行。
+  Custom(fn() -> Nil)
 }
 
 /// 本撤回会写到自身服务表的键。

@@ -162,36 +162,6 @@ fn validate_service_table(
   }
 }
 
-fn validate_own_undo_key(
-  key: ServiceKey,
-  provides: List(ServiceKey),
-  id: InstanceId,
-) -> Result(Nil, Error) {
-  case contains_key(provides, key) {
-    True -> Ok(Nil)
-    False -> Error(protocol.UndeclaredUndoKey(id, key))
-  }
-}
-
-fn validate_undo(
-  undo_step: Undo,
-  provides: List(ServiceKey),
-  deps: List(ServiceKey),
-  id: InstanceId,
-) -> Result(Nil, Error) {
-  case undo_step {
-    Withdraw(key) -> validate_own_undo_key(key, provides, id)
-    Restore(key, _) -> validate_own_undo_key(key, provides, id)
-    RestoreDependency(key, _) ->
-      case contains_key(deps, key) {
-        True -> Ok(Nil)
-        False -> Error(protocol.UndeclaredUndoKey(id, key))
-      }
-    RetireInstance(_) -> Error(protocol.InvalidUndo(id))
-    Custom(_) -> Ok(Nil)
-  }
-}
-
 fn validate_dependency_key(
   key: ServiceKey,
   deps: List(ServiceKey),
@@ -353,20 +323,39 @@ pub fn write_dependencies(
   }
 }
 
+/// 旧表里的键一律恢复旧条目（条目是函数，无法判断是否真的改过）；新表独有的键移除。
+fn own_table_inverses(
+  old: RawServiceTable,
+  new: RawServiceTable,
+) -> List(Undo) {
+  let restored =
+    old
+    |> dict.to_list
+    |> list.sort(fn(left, right) {
+      string.compare(key_to_string(left.0), key_to_string(right.0))
+    })
+    |> list.map(fn(entry) { Restore(entry.0, entry.1) })
+  let withdrawn =
+    new
+    |> sorted_keys
+    |> list.filter(fn(key) { !dict.has_key(old, key) })
+    |> list.map(fn(key) { Withdraw(key) })
+  list.append(restored, withdrawn)
+}
+
 fn apply_delta(
   env: Env,
   id: InstanceId,
   data: InstanceData,
   providers: Providers,
   delta: IterationDelta,
-  undo_step: Undo,
+  custom: Option(fn() -> Nil),
 ) -> Result(#(Env, InstanceData, List(Undo)), Error) {
   let table = delta_service_table(delta)
   let changes =
     dependency_entries(delta)
     |> list.map(fn(entry) { SetEntry(entry.0, entry.1) })
   use accepted <- result.try(validate_service_table(data.provides, table, id))
-  use _ <- result.try(validate_undo(undo_step, data.provides, data.deps, id))
   use _ <- result.try(validate_dependency_changes(
     env,
     id,
@@ -380,8 +369,18 @@ fn apply_delta(
     providers,
     changes,
   ))
+  let own_undos =
+    own_table_inverses(to_raw(data.service_table), to_raw(accepted))
+  let custom_undos = case custom {
+    Some(callback) -> [Custom(callback)]
+    None -> []
+  }
   let new_data = InstanceDataCtor(..data, service_table: accepted)
-  Ok(#(after_deps, new_data, list.append(dep_undos, [undo_step])))
+  Ok(#(
+    after_deps,
+    new_data,
+    list.append(own_undos, list.append(dep_undos, custom_undos)),
+  ))
 }
 
 fn require_service_table_empty(
@@ -598,7 +597,7 @@ pub fn apply_step(
   id: InstanceId,
   loading_instance: Instance(Loading),
   delta: IterationDelta,
-  undo_step: Undo,
+  custom: Option(fn() -> Nil),
   next: Iterator,
 ) -> Result(Env, Error) {
   let #(_, undo_stack, required) = loading_parts(loading_instance)
@@ -610,7 +609,7 @@ pub fn apply_step(
     loading_instance.data,
     required,
     delta,
-    undo_step,
+    custom,
   ))
   let phase =
     LoadingPhase(
@@ -670,7 +669,7 @@ pub fn interrupt_loading(
   env: Env,
   id: InstanceId,
   instance: Instance(Loading),
-  landed: Option(#(IterationDelta, Undo)),
+  landed: Option(#(IterationDelta, Option(fn() -> Nil))),
 ) -> Result(Env, Error) {
   let #(_, undo_stack, required) = loading_parts(instance)
   use target <- result.try(query.required_providers(env, id))
@@ -681,14 +680,14 @@ pub fn interrupt_loading(
         InstanceCtor(instance.data, UnloadingPhase(undo_stack, required))
       Ok(env.remove_loading(env, id) |> env.put_unloading(id, unloading))
     }
-    Some(#(delta, undo_step)) -> {
+    Some(#(delta, custom)) -> {
       use #(after_delta, data, new_undos) <- result.try(apply_delta(
         env,
         id,
         instance.data,
         required,
         delta,
-        undo_step,
+        custom,
       ))
       let unloading =
         InstanceCtor(
@@ -756,8 +755,12 @@ fn apply_unload_undo(
   providers: Providers,
   own_table: RawServiceTable,
   undo: Undo,
-) -> Result(#(Env, RawServiceTable), Error) {
+) -> Result(#(Env, RawServiceTable, List(protocol.Action)), Error) {
   case undo {
+    Custom(callback) ->
+      Ok(#(env, own_table, [protocol.RunCustom(id, callback)]))
+    Withdraw(_) -> Ok(#(env, apply_own_undo(own_table, undo), []))
+    Restore(_, _) -> Ok(#(env, apply_own_undo(own_table, undo), []))
     RestoreDependency(key, entry) -> {
       use #(provider_id, provider_entry) <- result.try(resolve_provider(
         env,
@@ -785,10 +788,9 @@ fn apply_unload_undo(
           Error(Nil) -> Error(protocol.UndeclaredUndoKey(id, key))
         },
       )
-      Ok(#(next_env, own_table))
+      Ok(#(next_env, own_table, []))
     }
-    RetireInstance(child) -> Ok(#(retire_if_present(env, child), own_table))
-    _ -> Ok(#(env, apply_own_undo(own_table, undo)))
+    RetireInstance(child) -> Ok(#(retire_if_present(env, child), own_table, []))
   }
 }
 
@@ -802,13 +804,16 @@ pub fn finish_unloading(
     False -> Ok(Nil)
   })
   let #(undo_stack, providers) = unloading_parts(instance)
-  use #(after_undo, own_table) <- result.try(
+  use #(after_undo, own_table, custom_actions) <- result.try(
     list.try_fold(
       undo_stack,
-      #(env, to_raw(instance.data.service_table)),
+      #(env, to_raw(instance.data.service_table), []),
       fn(state, undo) {
-        let #(current_env, current_table) = state
-        apply_unload_undo(current_env, id, providers, current_table, undo)
+        let #(current_env, current_table, actions) = state
+        use #(next_env, next_table, new_actions) <- result.try(
+          apply_unload_undo(current_env, id, providers, current_table, undo),
+        )
+        Ok(#(next_env, next_table, list.append(actions, new_actions)))
       },
     ),
   )
@@ -818,10 +823,7 @@ pub fn finish_unloading(
   })
   let data = InstanceDataCtor(..instance.data, service_table: verified)
   let inactive = InstanceCtor(data, InactivePhase)
-  let actions =
-    list.append(list.map(undo_stack, fn(undo) { protocol.RunUndo(id, undo) }), [
-      protocol.StopComponent(id),
-    ])
+  let actions = list.append(custom_actions, [protocol.StopComponent(id)])
   Ok(#(
     env.remove_unloading(after_undo, id)
       |> env.put_inactive(id, inactive),

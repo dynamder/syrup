@@ -22,10 +22,7 @@ pub fn write_outside_own_provides_is_rejected_test() {
   let wide = fixtures.keys(["ns/c", "ns/x"])
   let iter =
     fixtures.make_effect(wide, [
-      #(
-        fixtures.table([#("ns/c", "c1"), #("ns/x", "x")]),
-        changes.Withdraw(fixtures.key("ns/c")),
-      ),
+      fixtures.table([#("ns/c", "c1"), #("ns/x", "x")]),
     ])
   let component = fixtures.component_with_effect([], narrow, iter)
   let #(env_state, actions) =
@@ -45,7 +42,7 @@ pub fn dependency_add_without_bound_view_is_rejected_test() {
   let e = fixtures.key("ns/e")
   let provider =
     fixtures.component([], [d, e], [
-      #(fixtures.table([#("ns/d", "d-value")]), changes.Withdraw(d)),
+      fixtures.table([#("ns/d", "d-value")]),
     ])
   let consumer = fixtures.simple_component([e], fixtures.key("ns/c"), "c-value")
   let #(env_state, _) = insert(env.empty(), "D", provider)
@@ -89,10 +86,7 @@ pub fn dependency_value_change_merges_into_existing_table_test() {
   let d2 = fixtures.key("ns/d2")
   let provider =
     fixtures.component([], [d1, d2], [
-      #(
-        fixtures.table([#("ns/d1", "d1-old"), #("ns/d2", "d2-keep")]),
-        changes.Withdraw(d1),
-      ),
+      fixtures.table([#("ns/d1", "d1-old"), #("ns/d2", "d2-keep")]),
     ])
   let #(env_state, _) = insert(env.empty(), "D", provider)
   let #(env_state, _) =
@@ -129,23 +123,14 @@ pub fn keyed_changes_merge_into_existing_tables_test() {
   let c3 = fixtures.key("ns/c3")
   let provider =
     fixtures.component([], [d1, d2], [
-      #(
-        fixtures.table([#("ns/d1", "d1-old"), #("ns/d2", "d2-keep")]),
-        changes.Withdraw(d1),
-      ),
+      fixtures.table([#("ns/d1", "d1-old"), #("ns/d2", "d2-keep")]),
     ])
   let consumer =
     fixtures.component_with_deltas([d1], [c1, c2, c3], [
-      #(
-        fixtures.table([#("ns/c1", "c1-old"), #("ns/c2", "c2-keep")]),
-        [],
-        changes.Withdraw(c1),
-      ),
-      #(
-        fixtures.table([#("ns/c1", "c1-new"), #("ns/c3", "c3-added")]),
-        [#(d1, fixtures.entry("d1-new"))],
-        changes.Withdraw(c1),
-      ),
+      #(fixtures.table([#("ns/c1", "c1-old"), #("ns/c2", "c2-keep")]), []),
+      #(fixtures.table([#("ns/c1", "c1-new"), #("ns/c3", "c3-added")]), [
+        #(d1, fixtures.entry("d1-new")),
+      ]),
     ])
   let #(env_state, _) = insert(env.empty(), "D", provider)
   let #(env_state, actions) = insert(env_state, "C", consumer)
@@ -177,11 +162,11 @@ pub fn forged_provider_view_is_rejected_test() {
   let provider_b_id = fixtures.id_in("b", "P")
   let provider_a =
     fixtures.component([], [shared], [
-      #(fixtures.table([#("shared/svc", "a-old")]), changes.Withdraw(shared)),
+      fixtures.table([#("shared/svc", "a-old")]),
     ])
   let provider_b =
     fixtures.component([], [shared], [
-      #(fixtures.table([#("shared/svc", "b-old")]), changes.Withdraw(shared)),
+      fixtures.table([#("shared/svc", "b-old")]),
     ])
   let consumer = fixtures.simple_component([shared], c_key, "c-value")
   let consumer_id = fixtures.id_in("a", "C")
