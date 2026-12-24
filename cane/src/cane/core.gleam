@@ -118,6 +118,35 @@ pub fn retire(core: CoreHandle, id: Int) {
   call(core, fn(reply) { protocol.Retire(reply, id) })
 }
 
+/// Replaces `old_id` with `schema` by retiring to quiescence and then
+/// inserting to quiescence. The replacement keeps `old_id`'s parent pointer;
+/// if that parent disappeared before insert, replacement fails with the
+/// parent error instead of inserting the replacement as a root. Dependents of
+/// the old provider unload while it retires and reactivate after the new
+/// provider becomes active.
+pub fn replace(core: CoreHandle, old_id: Int, schema: ComponentSchema) {
+  case parent_of(core, old_id) {
+    Error(error) -> Error(error)
+    Ok(parent) ->
+      case retire(core, old_id) {
+        Error(error) -> Error(error)
+        Ok(Outcome(errors: retire_errors, ..)) ->
+          case insert(core, parent, schema) {
+            Error(error) -> Error(error)
+            Ok(Outcome(value: new_id, errors: insert_errors)) ->
+              Ok(Outcome(
+                value: new_id,
+                errors: list.append(retire_errors, insert_errors),
+              ))
+          }
+      }
+  }
+}
+
+fn parent_of(core: CoreHandle, id: Int) {
+  call(core, fn(reply) { protocol.ParentOf(reply, id) })
+}
+
 pub fn lookup(core: CoreHandle, caller: Int, key: String) {
   call(core, fn(reply) { protocol.Lookup(reply, caller, key) })
 }
@@ -130,13 +159,31 @@ fn handle_message(state: CoreState, message: protocol.CoreMessage) {
   case message {
     protocol.FromComponent(event) -> actor.continue(event_applied(state, event))
     protocol.CheckView(reply, id) -> {
-      ffi.send(reply, env.target_view(state.env, id))
+      // Unresolvable deps are a view change, not a core failure: reply with an
+      // empty view so the component unloads gracefully.
+      let target = case env.target_view(state.env, id) {
+        Ok(view) -> Ok(view)
+        Error(_) ->
+          case env.handle(state.env, id) {
+            Ok(_) -> Ok(dict.new())
+            Error(_) -> Error(Nil)
+          }
+      }
+      ffi.send(reply, target)
       actor.continue(state)
     }
     protocol.GetProviderHandle(reply, provider) -> {
       let found = case env.handle(state.env, provider) {
         Ok(handle) -> Ok(handle)
         Error(_) -> Error(Nil)
+      }
+      ffi.send(reply, found)
+      actor.continue(state)
+    }
+    protocol.ParentOf(reply, id) -> {
+      let found = case env.parent_of(state.env, id) {
+        Ok(parent) -> Ok(parent)
+        Error(e) -> Error(CoreEnvError(e))
       }
       ffi.send(reply, found)
       actor.continue(state)
@@ -331,8 +378,8 @@ fn event_applied(state: CoreState, event: protocol.ComponentEvent) {
     protocol.ResolvedKey(provider) -> resolved(state, provider)
     protocol.BindingValue(value) ->
       case state.work {
-        AwaitLookupValue(reply, key, _, provider) ->
-          case env.is_published_provider(state.env, key, provider) {
+        AwaitLookupValue(reply, key, caller, provider) ->
+          case published_for(state, caller, key, provider) {
             True -> reply_lookup(state, reply, value)
             False -> reply_lookup(state, reply, None)
           }
@@ -406,7 +453,7 @@ fn resolved(state: CoreState, provider) {
       case provider {
         None -> reply_lookup(state, reply, None)
         Some(pid) ->
-          case env.is_published_provider(state.env, key, pid) {
+          case published_for(state, caller, key, pid) {
             False -> reply_lookup(state, reply, None)
             True ->
               case env.handle(state.env, pid) {
@@ -422,6 +469,19 @@ fn resolved(state: CoreState, provider) {
           }
       }
     _ -> state
+  }
+}
+
+fn published_for(
+  state: CoreState,
+  caller: ComponentId,
+  key: Key,
+  provider: ComponentId,
+) -> Bool {
+  case env.component_namespace(state.env, caller) {
+    Ok(namespace) ->
+      env.is_published_provider_in(state.env, namespace, key, provider)
+    Error(_) -> False
   }
 }
 

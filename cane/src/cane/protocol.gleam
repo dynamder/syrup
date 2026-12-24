@@ -45,6 +45,10 @@ pub type CoreMessage {
     reply: ffi.Subject(Result(ffi.Subject(ComponentMessage), Nil)),
     provider: ComponentId,
   )
+  ParentOf(
+    reply: ffi.Subject(Result(Option(ComponentId), CoreError)),
+    id: ComponentId,
+  )
   ComponentDown(monitor: ffi.MonitorRef, reason: String)
   ProviderUnresponsive(provider: ComponentId)
   FromComponent(event: ComponentEvent)

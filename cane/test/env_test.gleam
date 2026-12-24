@@ -129,11 +129,26 @@ pub fn published_provider_tracks_active_provider_test() {
       provider_handle,
     )
   let #(env2, _) = env.plan(env1)
-  assert !env.is_published_provider(env2, "k", provider)
+  assert !env.is_published_provider_in(
+    env2,
+    types.default_namespace,
+    "k",
+    provider,
+  )
   let env3 = env.activate(env2, provider, ["k"])
-  assert env.is_published_provider(env3, "k", provider)
+  assert env.is_published_provider_in(
+    env3,
+    types.default_namespace,
+    "k",
+    provider,
+  )
   let env4 = env.enter_unloading(env3, provider, False)
-  assert !env.is_published_provider(env4, "k", provider)
+  assert !env.is_published_provider_in(
+    env4,
+    types.default_namespace,
+    "k",
+    provider,
+  )
 
   let #(env5, replacement) =
     env.add_component(
@@ -142,10 +157,25 @@ pub fn published_provider_tracks_active_provider_test() {
       support.provides_schema("replacement", [], [#("k", dynamic.string("v2"))]),
       replacement_handle,
     )
-  assert !env.is_published_provider(env5, "k", replacement)
+  assert !env.is_published_provider_in(
+    env5,
+    types.default_namespace,
+    "k",
+    replacement,
+  )
   let env6 = env.activate(env5, replacement, ["k"])
-  assert env.is_published_provider(env6, "k", replacement)
-  assert !env.is_published_provider(env6, "k", provider)
+  assert env.is_published_provider_in(
+    env6,
+    types.default_namespace,
+    "k",
+    replacement,
+  )
+  assert !env.is_published_provider_in(
+    env6,
+    types.default_namespace,
+    "k",
+    provider,
+  )
 }
 
 pub fn lookup_invalidation_only_touches_involved_components_test() {
@@ -168,9 +198,19 @@ pub fn retired_active_provider_is_not_published_test() {
     )
   let #(env2, _) = env.plan(env1)
   let env3 = env.activate(env2, provider, ["k"])
-  assert env.is_published_provider(env3, "k", provider)
+  assert env.is_published_provider_in(
+    env3,
+    types.default_namespace,
+    "k",
+    provider,
+  )
   let assert Ok(env4) = env.mark_retired(env3, provider)
-  assert !env.is_published_provider(env4, "k", provider)
+  assert !env.is_published_provider_in(
+    env4,
+    types.default_namespace,
+    "k",
+    provider,
+  )
 
   let dependent_handle = ffi.new_subject()
   let #(env5, dependent) =

@@ -397,7 +397,9 @@ pub fn operate_timeout_kills_provider_and_discards_late_write_test() {
       _ -> False
     }
   })
-  assert list.any(caller_out.errors, fn(error) {
+  let errors =
+    await_crash_errors(core_handle, caller_out.errors, provider_id, 100)
+  assert list.any(errors, fn(error) {
     case error {
       types.ComponentCrashed(id, _) -> id == provider_id
       _ -> False
@@ -430,4 +432,38 @@ pub fn operate_timeout_kills_provider_and_discards_late_write_test() {
   let assert Ok(found) = core.lookup(core_handle, fresh_out.value, "db")
   let assert Some(value) = found.value
   assert support.decode_string(value) == Ok("fresh")
+}
+
+fn has_component_crash(errors: List(types.EnvError), id: Int) -> Bool {
+  list.any(errors, fn(error) {
+    case error {
+      types.ComponentCrashed(crashed, _) -> crashed == id
+      _ -> False
+    }
+  })
+}
+
+fn await_crash_errors(
+  handle: core.CoreHandle,
+  errors: List(types.EnvError),
+  provider_id: Int,
+  attempts: Int,
+) -> List(types.EnvError) {
+  case has_component_crash(errors, provider_id) || attempts <= 0 {
+    True -> errors
+    False -> {
+      let delay = ffi.new_subject()
+      let _ = ffi.receive(delay, 20)
+      case core.settle(handle) {
+        Ok(outcome) ->
+          await_crash_errors(
+            handle,
+            list.append(errors, outcome.errors),
+            provider_id,
+            attempts - 1,
+          )
+        Error(_) -> errors
+      }
+    }
+  }
 }

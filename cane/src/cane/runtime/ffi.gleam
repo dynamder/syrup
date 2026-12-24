@@ -50,9 +50,6 @@ pub fn subject_pid(subject: Subject(message)) -> Pid
 @external(erlang, "cane_runtime_ffi", "monitor_process")
 pub fn monitor(pid: Pid) -> MonitorRef
 
-@external(erlang, "cane_runtime_ffi", "unlink_process")
-pub fn unlink(pid: Pid) -> Nil
-
 @external(erlang, "cane_runtime_ffi", "link_process")
 pub fn link(pid: Pid) -> Nil
 
@@ -68,3 +65,9 @@ pub fn safe_call(
 
 @external(erlang, "cane_runtime_ffi", "kill_process")
 pub fn kill_process(pid: Pid) -> Nil
+
+@external(erlang, "cane_runtime_ffi", "identity")
+pub fn to_dynamic(value: a) -> Dynamic
+
+@external(erlang, "cane_runtime_ffi", "println")
+pub fn println(text: String) -> Nil

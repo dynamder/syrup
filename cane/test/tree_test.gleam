@@ -448,9 +448,10 @@ pub fn child_crash_propagates_to_parent_test() {
       _ -> False
     }
   })
-  await_removed(handle, parent_id, "parent")
+  let poll_errors = await_removed(handle, parent_id, "parent")
   let assert Ok(settled) = core.settle(handle)
-  let errors = list.append(outcome.errors, settled.errors)
+  let errors =
+    list.append(list.append(outcome.errors, poll_errors), settled.errors)
   assert list.any(errors, fn(error) {
     case error {
       types.ComponentCrashed(id, _) -> id == parent_id
@@ -468,20 +469,31 @@ pub fn child_crash_propagates_to_parent_test() {
   assert_string_lookup(handle, fresh_out.value, "fresh", "ok")
 }
 
-fn await_removed(handle: core.CoreHandle, caller: Int, key: String) {
+fn await_removed(
+  handle: core.CoreHandle,
+  caller: Int,
+  key: String,
+) -> List(types.EnvError) {
   let delay = ffi.new_subject()
-  await_removed_loop(handle, caller, key, delay, 100)
+  await_removed_loop(handle, caller, key, delay, 100, [])
 }
 
-fn await_removed_loop(handle, caller, key, delay, attempts) {
+fn await_removed_loop(handle, caller, key, delay, attempts, errors) {
   case attempts <= 0 {
-    True -> Nil
+    True -> errors
     False ->
       case core.lookup(handle, caller, key) {
-        Error(_) -> Nil
-        Ok(_) -> {
+        Error(_) -> errors
+        Ok(outcome) -> {
           let _ = ffi.receive(delay, 20)
-          await_removed_loop(handle, caller, key, delay, attempts - 1)
+          await_removed_loop(
+            handle,
+            caller,
+            key,
+            delay,
+            attempts - 1,
+            list.append(errors, outcome.errors),
+          )
         }
       }
   }
@@ -491,6 +503,48 @@ fn collect_ids_single(report: ffi.Subject(#(String, Int))) -> #(Int, Int) {
   let pair = receive_report(report)
   assert pair.0 == "child"
   #(pair.1, 0)
+}
+
+fn leaf_provider(key: String, value: String) -> eff.ComponentSchema {
+  support.provides_schema("leaf", [], [#(key, dynamic.string(value))])
+}
+
+pub fn replace_preserves_parent_and_retires_with_parent_test() {
+  let assert Ok(handle) = core.start()
+  let report = ffi.new_subject()
+  let parent =
+    eff.schema("parent", [], ["parentkey"], fn() {
+      instantiate_then_provide(
+        "child",
+        leaf_provider("childkey", "c1"),
+        report,
+        "parentkey",
+        dynamic.string("p"),
+      )
+    })
+  let assert Ok(parent_out) = core.insert(handle, None, parent)
+  assert parent_out.errors == []
+  let parent_id = parent_out.value
+  let #(child_id, _) = collect_ids_single(report)
+  assert_string_lookup(handle, child_id, "childkey", "c1")
+
+  let assert Ok(replaced) =
+    core.replace(handle, child_id, leaf_provider("childkey", "c2"))
+  assert replaced.errors == []
+  let replacement_id = replaced.value
+  assert replacement_id != child_id
+  assert_string_lookup(handle, replacement_id, "childkey", "c2")
+  let assert Ok(settled) = core.settle(handle)
+  assert settled.value == types.Stable
+  assert settled.errors == []
+
+  let assert Ok(parent_retired) = core.retire(handle, parent_id)
+  assert parent_retired.errors == []
+  let assert Ok(cleaned) = core.settle(handle)
+  assert cleaned.value == types.Stable
+  assert cleaned.errors == []
+  assert_unknown(handle, parent_id, "parentkey")
+  assert_unknown(handle, replacement_id, "childkey")
 }
 
 pub fn supervisor_stop_terminates_components_test() {

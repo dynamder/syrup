@@ -1,7 +1,9 @@
 //// Effect protocol and component declarations.
 
 import cane/step_result.{type StepResult}
-import cane/types.{type Key, type OperationHandler, type Value}
+import cane/types.{
+  type Key, type Namespace, type OperationHandler, type Value, default_namespace,
+}
 import gleam/dynamic.{type Dynamic}
 import gleam/option.{type Option, None, Some}
 
@@ -30,6 +32,7 @@ pub type Step {
 
 pub type ComponentSchema {
   ComponentSchema(
+    namespace: Namespace,
     name: String,
     deps: List(Key),
     provides: List(Key),
@@ -44,7 +47,34 @@ pub fn schema(
   provides: List(Key),
   effect: EffectFactory,
 ) -> ComponentSchema {
-  ComponentSchema(name:, deps:, provides:, effect:, operation: None)
+  ComponentSchema(
+    namespace: default_namespace,
+    name:,
+    deps:,
+    provides:,
+    effect:,
+    operation: None,
+  )
+}
+
+/// Builds a schema whose deps, provides, and operations resolve only within
+/// `namespace`.
+pub fn schema_in(
+  namespace: Namespace,
+  name: String,
+  deps: List(Key),
+  provides: List(Key),
+  effect: EffectFactory,
+) -> ComponentSchema {
+  ComponentSchema(namespace:, name:, deps:, provides:, effect:, operation: None)
+}
+
+/// Places an existing schema in `namespace`; its keys are resolved there.
+pub fn with_namespace(
+  schema: ComponentSchema,
+  namespace: Namespace,
+) -> ComponentSchema {
+  ComponentSchema(..schema, namespace: namespace)
 }
 
 pub fn with_operation(

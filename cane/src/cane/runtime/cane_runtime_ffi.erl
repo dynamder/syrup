@@ -1,8 +1,8 @@
 -module(cane_runtime_ffi).
 -export([identity/1, guard/1, new_subject/0, send/2, call/3, receive_message/2,
          stop_supervisor/2, spawn_custom/2, register_undo/1, subject_pid/1,
-         monitor_process/1, demonitor_process/1, unlink_process/1, link_process/1,
-         safe_call/3, kill_process/1, actor_select_monitored/3]).
+         monitor_process/1, demonitor_process/1, link_process/1,
+         safe_call/3, kill_process/1, actor_select_monitored/3, println/1]).
 
 identity(Value) -> Value.
 guard(Fun) -> try {ok, Fun()} catch C:R -> {error, detail(C, R)} end.
@@ -47,9 +47,6 @@ register_undo(Undo) ->
     nil.
 subject_pid({subject, Pid, _}) -> Pid.
 monitor_process(Pid) -> erlang:monitor(process, Pid).
-unlink_process(Pid) ->
-    unlink(Pid),
-    nil.
 link_process(Pid) ->
     erlang:link(Pid),
     nil.
@@ -79,6 +76,9 @@ safe_call(Subject, Timeout, MakeRequest) ->
     end.
 kill_process(Pid) ->
     exit(Pid, kill),
+    nil.
+println(Text) ->
+    io:format("~ts~n", [Text]),
     nil.
 callee_down_reason(normal) -> <<"callee stopped normally">>;
 callee_down_reason(killed) -> <<"callee killed">>;

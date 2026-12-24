@@ -3,9 +3,10 @@
 import cane/component
 import cane/effect.{type ComponentSchema}
 import cane/types.{
-  type ComponentId, type EnvState, type Lifecycle, InstantiateFailed,
-  LifecycleActive, LifecycleInactive, LifecycleLoading, LifecycleUnloading,
-  Stable, UnknownComponent, UnknownParent, Unstable,
+  type ComponentId, type EnvError, type EnvState, type Key, type Lifecycle,
+  type Namespace, InstantiateFailed, LifecycleActive, LifecycleInactive,
+  LifecycleLoading, LifecycleUnloading, Stable, UnknownComponent, UnknownParent,
+  Unstable,
 }
 import gleam/dict.{type Dict}
 import gleam/int
@@ -14,7 +15,10 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 
 type View =
-  Dict(String, Int)
+  Dict(Key, Int)
+
+type ScopedKey =
+  #(Namespace, Key)
 
 type Pending {
   PendingNone
@@ -40,7 +44,7 @@ pub opaque type Env {
   Env(
     state: EnvState,
     entries: Dict(Int, Entry),
-    providers: Dict(String, Int),
+    providers: Dict(ScopedKey, Int),
     next_id: Int,
   )
 }
@@ -68,10 +72,21 @@ pub fn validate_parent(env: Env, parent: Option(Int)) {
   case parent {
     None -> Ok(Nil)
     Some(id) ->
-      case dict.has_key(env.entries, id) {
-        True -> Ok(Nil)
-        False -> Error(UnknownParent(id))
+      case dict.get(env.entries, id) {
+        Ok(e) ->
+          case e.retired {
+            True -> Error(UnknownParent(id))
+            False -> Ok(Nil)
+          }
+        Error(_) -> Error(UnknownParent(id))
       }
+  }
+}
+
+pub fn parent_of(env: Env, id: Int) -> Result(Option(ComponentId), EnvError) {
+  case dict.get(env.entries, id) {
+    Ok(e) -> Ok(e.parent)
+    Error(_) -> Error(UnknownComponent(id))
   }
 }
 
@@ -157,10 +172,6 @@ pub fn handle(env: Env, id: Int) {
   }
 }
 
-pub fn component_ids(env: Env) {
-  dict.keys(env.entries) |> list.sort(int.compare)
-}
-
 pub fn loading_ack(env: Env, id: Int) {
   change(env, id, fn(e) {
     case e.pending {
@@ -170,16 +181,22 @@ pub fn loading_ack(env: Env, id: Int) {
   })
 }
 
-pub fn activate(env: Env, id: Int, keys) {
-  let add = fn(acc, key) { dict.insert(acc, key, id) }
-  let providers = list.fold(keys, env.providers, add)
-  change(Env(..env, providers: providers), id, fn(e) {
-    let pending = case e.pending {
-      PendingLoad -> PendingNone
-      _ -> e.pending
+pub fn activate(env: Env, id: Int, keys: List(Key)) {
+  case dict.get(env.entries, id) {
+    Error(_) -> env
+    Ok(e) -> {
+      let namespace = e.schema.namespace
+      let add = fn(acc, key) { dict.insert(acc, #(namespace, key), id) }
+      let providers = list.fold(keys, env.providers, add)
+      change(Env(..env, providers: providers), id, fn(e) {
+        let pending = case e.pending {
+          PendingLoad -> PendingNone
+          _ -> e.pending
+        }
+        Entry(..e, life: LifecycleActive, pending: pending)
+      })
     }
-    Entry(..e, life: LifecycleActive, pending: pending)
-  })
+  }
 }
 
 pub fn enter_unloading(env: Env, id: Int, blocked) {
@@ -188,7 +205,7 @@ pub fn enter_unloading(env: Env, id: Int, blocked) {
       let mark = case blocked {
         False -> e.blocked
         True ->
-          case resolve_view(env, e.schema.deps) {
+          case resolve_view(env, e.schema.namespace, e.schema.deps) {
             Ok(view) -> Some(fingerprint(view))
             Error(_) -> e.blocked
           }
@@ -233,7 +250,7 @@ pub fn became_inactive(env: Env, id: Int) {
 pub fn target_view(env: Env, id: Int) -> Result(Dict(String, Int), Nil) {
   case dict.get(env.entries, id) {
     Error(_) -> Error(Nil)
-    Ok(e) -> resolve_view(env, e.schema.deps)
+    Ok(e) -> resolve_view(env, e.schema.namespace, e.schema.deps)
   }
 }
 
@@ -245,8 +262,13 @@ pub fn lookup_touched(
   crashed == caller || provider == Some(crashed)
 }
 
-pub fn is_published_provider(env: Env, key: String, provider: Int) -> Bool {
-  case dict.get(env.providers, key) {
+pub fn is_published_provider_in(
+  env: Env,
+  namespace: Namespace,
+  key: Key,
+  provider: Int,
+) -> Bool {
+  case dict.get(env.providers, #(namespace, key)) {
     Error(_) -> False
     Ok(pid) ->
       pid == provider
@@ -254,6 +276,13 @@ pub fn is_published_provider(env: Env, key: String, provider: Int) -> Bool {
         Ok(Entry(life: LifecycleActive, retired: False, ..)) -> True
         _ -> False
       }
+  }
+}
+
+pub fn component_namespace(env: Env, id: Int) -> Result(Namespace, Nil) {
+  case dict.get(env.entries, id) {
+    Ok(e) -> Ok(e.schema.namespace)
+    Error(_) -> Error(Nil)
   }
 }
 
@@ -317,14 +346,14 @@ fn drop_retired(env: Env) {
 fn decide(env: Env, id: Int, e: Entry) {
   case e.pending, e.life {
     PendingNone, LifecycleInactive ->
-      case resolve_view(env, e.schema.deps) {
+      case resolve_view(env, e.schema.namespace, e.schema.deps) {
         Error(_) -> #(env, None)
         Ok(view) -> start_inactive(env, id, e, view)
       }
     PendingNone, LifecycleLoading -> live(env, id, e)
     PendingNone, LifecycleActive -> live(env, id, e)
     PendingNone, LifecycleUnloading ->
-      case has_dependents(env, id, e.schema.provides) {
+      case has_dependents(env, id, e.schema.namespace, e.schema.provides) {
         True -> #(env, None)
         False -> {
           let e = Entry(..e, pending: PendingUnload)
@@ -337,7 +366,7 @@ fn decide(env: Env, id: Int, e: Entry) {
 
 fn start_inactive(env: Env, id: Int, e: Entry, view) {
   let blocked = e.blocked == Some(fingerprint(view))
-  let free = claims_clear(env, id, e.schema.provides)
+  let free = claims_clear(env, id, e.schema.namespace, e.schema.provides)
   case blocked || !free {
     True -> #(env, None)
     False -> {
@@ -357,7 +386,7 @@ fn start_inactive(env: Env, id: Int, e: Entry, view) {
 fn live(env: Env, id: Int, e: Entry) {
   let dead =
     e.retired
-    || case resolve_view(env, e.schema.deps) {
+    || case resolve_view(env, e.schema.namespace, e.schema.deps) {
       Error(_) -> True
       Ok(view) -> view != e.committed_view
     }
@@ -381,9 +410,9 @@ fn change(env: Env, id: Int, update: fn(Entry) -> Entry) {
   }
 }
 
-fn resolve_view(env: Env, deps: List(String)) {
+fn resolve_view(env: Env, namespace: Namespace, deps: List(Key)) {
   list.try_fold(deps, dict.new(), fn(acc, key) {
-    case dict.get(env.providers, key) {
+    case dict.get(env.providers, #(namespace, key)) {
       Error(_) -> Error(Nil)
       Ok(pid) ->
         case dict.get(env.entries, pid) {
@@ -395,13 +424,14 @@ fn resolve_view(env: Env, deps: List(String)) {
   })
 }
 
-fn claims_clear(env: Env, id: Int, provides: List(String)) {
+fn claims_clear(env: Env, id: Int, namespace: Namespace, provides: List(Key)) {
   env.entries
   |> dict.to_list
   |> list.all(fn(pair) {
     let #(other_id, other) = pair
     other_id == id
     || !claiming(other.life)
+    || other.schema.namespace != namespace
     || !shares(other.schema.provides, provides)
   })
 }
@@ -410,18 +440,24 @@ fn claiming(life: Lifecycle) {
   life == LifecycleLoading || life == LifecycleActive
 }
 
-fn has_dependents(env: Env, id: Int, provides: List(String)) {
+fn has_dependents(
+  env: Env,
+  id: Int,
+  namespace: Namespace,
+  provides: List(Key),
+) {
   env.entries
   |> dict.to_list
   |> list.any(fn(pair) {
     let #(other_id, other) = pair
     other_id != id
     && other.life != LifecycleInactive
+    && other.schema.namespace == namespace
     && shares(other.schema.deps, provides)
   })
 }
 
-fn shares(left: List(String), right: List(String)) {
+fn shares(left: List(Key), right: List(Key)) {
   list.any(left, fn(key) { list.contains(right, key) })
 }
 
