@@ -12,11 +12,18 @@ import gleam/option.{None, Some}
 import gleam/otp/actor
 import support
 
+type RetireBehavior {
+  RetireReply
+  RetireIgnore
+}
+
 type FakeCoreState {
   FakeCoreState(
     events: ffi.Subject(protocol.CoreMessage),
     replies: List(Result(Dict(String, Int), Nil)),
     fallback: Result(Dict(String, Int), Nil),
+    instantiate: Result(types.ComponentId, types.CoreError),
+    retire: RetireBehavior,
   )
 }
 
@@ -37,6 +44,20 @@ fn handle_fake_core(
       ffi.send(reply, reply_value)
       actor.continue(FakeCoreState(..state, replies: rest))
     }
+    protocol.Instantiate(reply, _, _) -> {
+      ffi.send(reply, state.instantiate)
+      actor.continue(state)
+    }
+    protocol.RetireSubtree(reply, root) -> {
+      ffi.send(state.events, protocol.RetireSubtree(reply, root))
+      case state.retire {
+        RetireReply -> {
+          ffi.send(reply, Nil)
+          actor.continue(state)
+        }
+        RetireIgnore -> actor.continue(state)
+      }
+    }
     _ -> actor.continue(state)
   }
 }
@@ -45,8 +66,17 @@ fn start_fake_core(
   replies: List(Result(Dict(String, Int), Nil)),
   fallback: Result(Dict(String, Int), Nil),
 ) -> #(ffi.Subject(protocol.CoreMessage), ffi.Subject(protocol.CoreMessage)) {
+  start_fake_core_with(Ok(0), RetireReply, replies, fallback)
+}
+
+fn start_fake_core_with(
+  instantiate: Result(types.ComponentId, types.CoreError),
+  retire: RetireBehavior,
+  replies: List(Result(Dict(String, Int), Nil)),
+  fallback: Result(Dict(String, Int), Nil),
+) -> #(ffi.Subject(protocol.CoreMessage), ffi.Subject(protocol.CoreMessage)) {
   let events = ffi.new_subject()
-  let state = FakeCoreState(events:, replies:, fallback:)
+  let state = FakeCoreState(events:, replies:, fallback:, instantiate:, retire:)
   let assert Ok(subject) =
     rt.start_with_subject(fn(_) { state }, handle_fake_core)
   #(subject, events)
@@ -77,7 +107,7 @@ pub fn component_owns_table_and_transitions_test() {
       #(eff.Next(eff.Provide("k", dynamic.string("hidden"))), gated)
     })
   let schema = eff.schema("owner", [], ["k"], fn() { effect })
-  let assert Ok(handle) = component.start(1, schema, core)
+  let handle = support.start_component(1, schema, core)
 
   component.send(handle, protocol.StartLoad(dict.new()))
   let assert Ok(protocol.FromComponent(protocol.LoadWaiting(1))) =
@@ -145,7 +175,7 @@ pub fn component_loading_lands_custom_then_stops_test() {
       #(eff.Next(eff.Provide("k", dynamic.string("hidden"))), custom_step)
     })
   let schema = eff.schema("diverter", [], ["k", "second"], fn() { effect })
-  let assert Ok(handle) = component.start(2, schema, core)
+  let handle = support.start_component(2, schema, core)
 
   component.send(handle, protocol.StartLoad(dict.new()))
   let assert Ok(protocol.FromComponent(protocol.LoadWaiting(2))) =
@@ -185,7 +215,7 @@ pub fn loading_boundary_stops_on_view_change_test() {
       #(eff.Next(eff.Provide("a", dynamic.string("one"))), second)
     })
   let schema = eff.schema("pipeline", ["db"], ["a", "b"], fn() { first })
-  let assert Ok(handle) = component.start(3, schema, core)
+  let handle = support.start_component(3, schema, core)
   component.send(handle, protocol.StartLoad(initial))
 
   let assert Ok(protocol.FromComponent(protocol.EnteredUnloading(3, [], False))) =
@@ -235,7 +265,7 @@ fn start_dying_core() -> ffi.Subject(protocol.CoreMessage) {
 pub fn component_core_query_failures_unload_without_crashing_test() {
   let #(core, events) = start_fake_core([Error(Nil)], Ok(dict.new()))
   let schema = support.schema_done("viewer", [], [])
-  let assert Ok(handle) = component.start(4, schema, core)
+  let handle = support.start_component(4, schema, core)
   component.send(handle, protocol.StartLoad(dict.new()))
   assert ffi.receive(events, 1000)
     == Ok(
@@ -250,7 +280,7 @@ pub fn component_core_query_failures_unload_without_crashing_test() {
     == Ok(protocol.FromComponent(protocol.BecameInactive(4, [])))
 
   let dying = start_dying_core()
-  let assert Ok(handle2) = component.start(5, schema, dying)
+  let handle2 = support.start_component(5, schema, dying)
   component.send(handle2, protocol.StartLoad(dict.new()))
   let reply = ffi.new_subject()
   component.send(
@@ -258,4 +288,90 @@ pub fn component_core_query_failures_unload_without_crashing_test() {
     protocol.Operate(reply, "k", "noop", dynamic.string("x")),
   )
   assert ffi.receive(reply, 1000) == Ok(Error("provider not active"))
+}
+
+fn instantiate_effect(child: eff.ComponentSchema) -> eff.Effect {
+  let after =
+    eff.Effect(fn(last) {
+      case last {
+        sr.Component(_) -> #(eff.Done, support.done())
+        _ -> #(eff.Abort, support.done())
+      }
+    })
+  eff.Effect(fn(_) { #(eff.Next(eff.Instantiate(child)), after) })
+}
+
+pub fn instantiate_failure_keeps_parent_and_child_attribution_test() {
+  let child = support.schema_done("child", [], [])
+  let schema = eff.schema("parent", [], [], fn() { instantiate_effect(child) })
+  let #(core, events) =
+    start_fake_core_with(
+      Error(types.CoreComponentStartFailed(7, "factory failed")),
+      RetireReply,
+      [],
+      Ok(dict.new()),
+    )
+  let handle = support.start_component(6, schema, core)
+  component.send(handle, protocol.StartLoad(dict.new()))
+  assert ffi.receive(events, 1000)
+    == Ok(
+      protocol.FromComponent(protocol.EnteredUnloading(
+        6,
+        [types.InstantiateFailed(6, Some(7), "factory failed")],
+        True,
+      )),
+    )
+
+  let #(rejecting_core, rejecting_events) =
+    start_fake_core_with(
+      Error(
+        types.CoreEnvError(types.InstantiateFailed(10, None, "parent retired")),
+      ),
+      RetireReply,
+      [],
+      Ok(dict.new()),
+    )
+  let handle2 = support.start_component(10, schema, rejecting_core)
+  component.send(handle2, protocol.StartLoad(dict.new()))
+  assert ffi.receive(rejecting_events, 1000)
+    == Ok(
+      protocol.FromComponent(protocol.EnteredUnloading(
+        10,
+        [types.InstantiateFailed(10, None, "parent retired")],
+        True,
+      )),
+    )
+}
+
+pub fn retire_child_undo_reports_core_unavailable_test() {
+  let child = support.schema_done("child", [], [])
+  let schema = eff.schema("parent", [], [], fn() { instantiate_effect(child) })
+  let #(core, events) =
+    start_fake_core_with(Ok(7), RetireReply, [], Ok(dict.new()))
+  let handle = support.start_component(8, schema, core)
+  component.send(handle, protocol.StartLoad(dict.new()))
+  let assert Ok(protocol.FromComponent(protocol.BecameActive(8, []))) =
+    ffi.receive(events, 2000)
+  component.send(handle, protocol.BeginStop)
+  let assert Ok(protocol.FromComponent(protocol.EnteredUnloading(8, [], False))) =
+    ffi.receive(events, 2000)
+  component.send(handle, protocol.ContinueUnload)
+  let assert Ok(protocol.RetireSubtree(_, 7)) = ffi.receive(events, 2000)
+  assert ffi.receive(events, 2000)
+    == Ok(protocol.FromComponent(protocol.BecameInactive(8, [])))
+
+  let #(dying_core, dying_events) =
+    start_fake_core_with(Ok(9), RetireIgnore, [], Ok(dict.new()))
+  let handle2 = support.start_component(8, schema, dying_core)
+  component.send(handle2, protocol.StartLoad(dict.new()))
+  let assert Ok(protocol.FromComponent(protocol.BecameActive(8, []))) =
+    ffi.receive(dying_events, 2000)
+  component.send(handle2, protocol.BeginStop)
+  let assert Ok(protocol.FromComponent(protocol.EnteredUnloading(8, [], False))) =
+    ffi.receive(dying_events, 2000)
+  component.send(handle2, protocol.ContinueUnload)
+  let assert Ok(protocol.RetireSubtree(_, 9)) = ffi.receive(dying_events, 2000)
+  let assert Ok(protocol.FromComponent(protocol.BecameInactive(8, errors))) =
+    ffi.receive(dying_events, 6000)
+  assert errors == [types.CoreUnavailable(8, "timeout")]
 }

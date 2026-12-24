@@ -52,6 +52,11 @@ pub type EnvError {
   OperateProviderMissing(component: ComponentId, key: Key)
   OperateFailed(component: ComponentId, key: Key, reason: String)
   CoreUnavailable(component: ComponentId, reason: String)
+  InstantiateFailed(
+    parent: ComponentId,
+    child: Option(ComponentId),
+    reason: String,
+  )
   ComponentCrashed(component: ComponentId, reason: String)
 }
 

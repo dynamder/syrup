@@ -67,6 +67,7 @@ pub fn provider_view_change_stops_loading_and_active_test() {
   let #(env1, provider) =
     env.add_component(
       env0,
+      None,
       support.provides_schema("provider", [], [#("k", dynamic.string("v"))]),
       provider_handle,
     )
@@ -76,6 +77,7 @@ pub fn provider_view_change_stops_loading_and_active_test() {
   let #(env4, loading_dep) =
     env.add_component(
       env3,
+      None,
       support.schema_done("loading", ["k"], []),
       loading_handle,
     )
@@ -85,6 +87,7 @@ pub fn provider_view_change_stops_loading_and_active_test() {
   let #(env7, active_dep) =
     env.add_component(
       env6,
+      None,
       support.schema_done("active", ["k"], []),
       active_handle,
     )
@@ -95,6 +98,7 @@ pub fn provider_view_change_stops_loading_and_active_test() {
   let #(env11, replacement) =
     env.add_component(
       env10,
+      None,
       support.provides_schema("replacement", [], [#("k", dynamic.string("v2"))]),
       replacement_handle,
     )
@@ -120,6 +124,7 @@ pub fn published_provider_tracks_active_provider_test() {
   let #(env1, provider) =
     env.add_component(
       env0,
+      None,
       support.provides_schema("provider", [], [#("k", dynamic.string("v"))]),
       provider_handle,
     )
@@ -133,6 +138,7 @@ pub fn published_provider_tracks_active_provider_test() {
   let #(env5, replacement) =
     env.add_component(
       env4,
+      None,
       support.provides_schema("replacement", [], [#("k", dynamic.string("v2"))]),
       replacement_handle,
     )
@@ -148,4 +154,133 @@ pub fn lookup_invalidation_only_touches_involved_components_test() {
   assert env.lookup_touched(1, 1, Some(2))
   assert env.lookup_touched(1, 1, None)
   assert !env.lookup_touched(2, 1, None)
+}
+
+pub fn retired_active_provider_is_not_published_test() {
+  let env0 = env.new()
+  let provider_handle = ffi.new_subject()
+  let #(env1, provider) =
+    env.add_component(
+      env0,
+      None,
+      support.provides_schema("provider", [], [#("k", dynamic.string("v"))]),
+      provider_handle,
+    )
+  let #(env2, _) = env.plan(env1)
+  let env3 = env.activate(env2, provider, ["k"])
+  assert env.is_published_provider(env3, "k", provider)
+  let assert Ok(env4) = env.mark_retired(env3, provider)
+  assert !env.is_published_provider(env4, "k", provider)
+
+  let dependent_handle = ffi.new_subject()
+  let #(env5, dependent) =
+    env.add_component(
+      env4,
+      None,
+      support.schema_done("dependent", ["k"], []),
+      dependent_handle,
+    )
+  let assert Error(Nil) = env.target_view(env5, dependent)
+}
+
+pub fn instantiate_parent_requires_serving_state_test() {
+  let env0 = env.new()
+  let handle = ffi.new_subject()
+  let assert Error(types.InstantiateFailed(9, None, _)) =
+    env.validate_instantiate_parent(env0, 9)
+  let #(env1, id) =
+    env.add_component(env0, None, support.schema_done("parent", [], []), handle)
+  let assert Error(types.InstantiateFailed(rejected_parent, None, _)) =
+    env.validate_instantiate_parent(env1, id)
+  assert rejected_parent == id
+  let #(env2, _) = env.plan(env1)
+  let assert Ok(Nil) = env.validate_instantiate_parent(env2, id)
+  let env3 = env.loading_ack(env2, id)
+  let assert Ok(Nil) = env.validate_instantiate_parent(env3, id)
+  let env4 = env.activate(env3, id, [])
+  let assert Ok(Nil) = env.validate_instantiate_parent(env4, id)
+  let env5 = env.enter_unloading(env4, id, False)
+  let assert Error(types.InstantiateFailed(rejected_parent, None, _)) =
+    env.validate_instantiate_parent(env5, id)
+  assert rejected_parent == id
+  let assert Ok(env6) = env.mark_retired(env4, id)
+  let assert Error(types.InstantiateFailed(rejected_parent, None, _)) =
+    env.validate_instantiate_parent(env6, id)
+  assert rejected_parent == id
+}
+
+pub fn became_inactive_retires_remaining_descendants_test() {
+  let env0 = env.new()
+  let parent_handle = ffi.new_subject()
+  let child_handle = ffi.new_subject()
+  let grand_handle = ffi.new_subject()
+  let unrelated_handle = ffi.new_subject()
+  let #(env1, parent) =
+    env.add_component(
+      env0,
+      None,
+      support.schema_done("parent", [], []),
+      parent_handle,
+    )
+  let #(env2, child) =
+    env.add_component(
+      env1,
+      Some(parent),
+      support.provides_schema("child", [], [#("c", dynamic.string("c"))]),
+      child_handle,
+    )
+  let #(env3, grand) =
+    env.add_component(
+      env2,
+      Some(child),
+      support.provides_schema("grand", [], [#("g", dynamic.string("g"))]),
+      grand_handle,
+    )
+  let #(env4, unrelated) =
+    env.add_component(
+      env3,
+      None,
+      support.provides_schema("unrelated", [], [#("u", dynamic.string("u"))]),
+      unrelated_handle,
+    )
+  let #(env5, _) = env.plan(env4)
+  let env6 = env.activate(env5, parent, [])
+  let env7 = env.activate(env6, child, ["c"])
+  let env8 = env.activate(env7, grand, ["g"])
+  let env9 = env.activate(env8, unrelated, ["u"])
+  let env10 = env.enter_unloading(env9, parent, True)
+  let env11 = env.became_inactive(env10, parent)
+  let #(_, actions) = env.plan(env11)
+  let stops =
+    list.filter(actions, fn(action) {
+      case action {
+        env.StopComponent(_) -> True
+        _ -> False
+      }
+    })
+  assert list.length(stops) == 2
+  assert list.any(stops, fn(action) {
+    case action {
+      env.StopComponent(handle) -> handle == child_handle
+      _ -> False
+    }
+  })
+  assert list.any(stops, fn(action) {
+    case action {
+      env.StopComponent(handle) -> handle == grand_handle
+      _ -> False
+    }
+  })
+  assert !list.any(actions, fn(action) {
+    case action {
+      env.StopComponent(handle) -> handle == unrelated_handle
+      _ -> False
+    }
+  })
+  assert !list.any(actions, fn(action) {
+    case action {
+      env.StopComponent(handle) -> handle == parent_handle
+      _ -> False
+    }
+  })
 }

@@ -7,9 +7,11 @@ import cane/runtime/actor as rt
 import cane/runtime/ffi
 import cane/step_result as sr
 import cane/types.{
-  type ComponentId, type Key, type OperationHandler, type Value, CoreUnavailable,
-  CustomFailed, DuplicateProvide, OperateFailed, OperateProviderMissing,
-  UndeclaredProvide, UndoFailed, UndoProviderMissing, UnsupportedStep,
+  type ComponentId, type CoreError, type EnvError, type Key,
+  type OperationHandler, type Value, CoreComponentStartFailed, CoreEnvError,
+  CoreUnavailable, CustomFailed, DuplicateProvide, InstantiateFailed,
+  OperateFailed, OperateProviderMissing, UndeclaredProvide, UndoFailed,
+  UndoProviderMissing,
 }
 import cane/undo
 import gleam/dict.{type Dict}
@@ -43,11 +45,20 @@ type ActorState {
   )
 }
 
-pub fn start(
-  id: ComponentId,
-  schema: eff.ComponentSchema,
-  core: ffi.Subject(protocol.CoreMessage),
-) -> Result(ComponentHandle, actor.StartError) {
+pub type StartArgs {
+  StartArgs(
+    id: ComponentId,
+    schema: eff.ComponentSchema,
+    core: ffi.Subject(protocol.CoreMessage),
+    parent: Option(ffi.Pid),
+  )
+}
+
+/// Starts a component actor under the factory supervisor. When `parent` is
+/// present the actor is linked to the parent process: abnormal exits propagate
+/// in both directions along the link, while graceful `normal` exits do not.
+pub fn start(args: StartArgs) -> actor.StartResult(ComponentHandle) {
+  let StartArgs(id:, schema:, core:, parent:) = args
   let init = fn(subject) {
     ActorState(
       id: id,
@@ -61,7 +72,7 @@ pub fn start(
       phase: Inactive,
     )
   }
-  rt.start_with_subject(init, handle_message)
+  rt.start_with_subject_linked(init, handle_message, parent)
 }
 
 pub fn send(handle: ComponentHandle, message: protocol.ComponentMessage) {
@@ -143,8 +154,38 @@ fn apply_step(state: ActorState, step: eff.Step, next: eff.Effect) {
     eff.Provide(key, value) -> provide(state, key, value, next)
     eff.Operate(key, op, arg) -> operate(state, key, op, arg, next)
     eff.Custom(run) -> start_custom(state, run, next)
-    eff.Instantiate(..) ->
-      unload(state, [UnsupportedStep(state.id, "instantiate")], True)
+    eff.Instantiate(schema) -> instantiate(state, schema, next)
+  }
+}
+
+fn instantiate(
+  state: ActorState,
+  schema: eff.ComponentSchema,
+  next: eff.Effect,
+) {
+  case
+    ffi.safe_call(state.core, protocol.call_timeout_ms, fn(reply) {
+      protocol.Instantiate(reply, state.id, schema)
+    })
+  {
+    Ok(Ok(child)) -> {
+      let item = undo.RetireChild(child)
+      let state = ActorState(..state, undo: [item, ..state.undo])
+      run_loading(
+        ActorState(..state, phase: Loading(next, sr.Component(child))),
+      )
+    }
+    Ok(Error(error)) ->
+      unload(state, [instantiate_error(state.id, error)], True)
+    Error(reason) -> unload(state, [CoreUnavailable(state.id, reason)], True)
+  }
+}
+
+fn instantiate_error(component: ComponentId, error: CoreError) -> EnvError {
+  case error {
+    CoreEnvError(error) -> error
+    CoreComponentStartFailed(child, reason) ->
+      InstantiateFailed(component, Some(child), reason)
   }
 }
 
@@ -410,7 +451,16 @@ fn apply_undo(state: ActorState, item: undo.Undo) {
         )
         False -> restore_binding_on_provider(state, provider, key, previous)
       }
-    undo.RetireChild(_) -> #(state, [UndoFailed(state.id, "child")])
+    undo.RetireChild(root) -> {
+      case
+        ffi.safe_call(state.core, protocol.call_timeout_ms, fn(reply) {
+          protocol.RetireSubtree(reply, root)
+        })
+      {
+        Ok(_) -> #(state, [])
+        Error(reason) -> #(state, [CoreUnavailable(state.id, reason)])
+      }
+    }
     undo.Custom(run) ->
       case ffi.guard(run) {
         Ok(_) -> #(state, [])

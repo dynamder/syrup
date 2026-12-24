@@ -53,6 +53,9 @@ pub fn monitor(pid: Pid) -> MonitorRef
 @external(erlang, "cane_runtime_ffi", "unlink_process")
 pub fn unlink(pid: Pid) -> Nil
 
+@external(erlang, "cane_runtime_ffi", "link_process")
+pub fn link(pid: Pid) -> Nil
+
 @external(erlang, "cane_runtime_ffi", "demonitor_process")
 pub fn demonitor(ref: MonitorRef) -> Nil
 

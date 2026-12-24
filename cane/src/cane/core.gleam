@@ -10,12 +10,14 @@ import cane/runtime/ffi
 import cane/types.{
   type ComponentId, type CoreError, type EnvError, type Key, type Outcome,
   type Value, ComponentCrashed, CoreComponentStartFailed, CoreEnvError, Outcome,
-  Stable,
+  Stable, UnknownComponent, Unstable,
 }
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
+import gleam/otp/factory_supervisor
+import gleam/otp/supervision
 import gleam/result
 import gleam/string
 
@@ -47,6 +49,11 @@ type CoreState {
   CoreState(
     env: env.Env,
     subject: ffi.Subject(protocol.CoreMessage),
+    factory: factory_supervisor.Supervisor(
+      component.StartArgs,
+      component.ComponentHandle,
+    ),
+    factory_pid: ffi.Pid,
     queue: List(protocol.CoreMessage),
     work: Work,
     errors: List(EnvError),
@@ -58,18 +65,41 @@ pub opaque type CoreHandle {
   CoreHandle(ffi.Subject(protocol.CoreMessage))
 }
 
-pub fn start() {
-  let init = fn(subject) {
-    CoreState(env.new(), subject, [], Idle, [], dict.new())
+fn init_state(subject) -> Result(CoreState, String) {
+  let builder =
+    factory_supervisor.worker_child(component.start)
+    |> factory_supervisor.restart_strategy(supervision.Temporary)
+  case factory_supervisor.start(builder) {
+    Error(error) ->
+      Error("factory supervisor start failed: " <> string.inspect(error))
+    Ok(started) ->
+      Ok(CoreState(
+        env: env.new(),
+        subject: subject,
+        factory: started.data,
+        factory_pid: ffi.coerce_pid(started.pid),
+        queue: [],
+        work: Idle,
+        errors: [],
+        monitors: dict.new(),
+      ))
   }
-  rt.start_with_down(init, handle_message, down_to_message)
+}
+
+pub fn start() {
+  rt.start_with_down(init_state, handle_message, down_to_message)
   |> result.map(CoreHandle)
 }
 
 pub fn start_supervised_child(ready: ffi.Subject(CoreHandle)) {
   let init = fn(subject) {
-    ffi.send(ready, CoreHandle(subject))
-    Ok(CoreState(env.new(), subject, [], Idle, [], dict.new()))
+    case init_state(subject) {
+      Error(reason) -> Error(reason)
+      Ok(state) -> {
+        ffi.send(ready, CoreHandle(subject))
+        Ok(state)
+      }
+    }
   }
   rt.start_child(call_timeout_ms, init, handle_message, down_to_message)
 }
@@ -115,8 +145,15 @@ fn handle_message(state: CoreState, message: protocol.CoreMessage) {
       actor.continue(component_down(state, monitor, reason))
     protocol.ProviderUnresponsive(provider) ->
       actor.continue(provider_unresponsive(state, provider))
+    protocol.Instantiate(reply, parent, schema) ->
+      actor.continue(instantiate_from_component(state, reply, parent, schema))
+    protocol.RetireSubtree(reply, root) -> {
+      let next = env.retire_subtree(state.env, root)
+      ffi.send(reply, Nil)
+      actor.continue(kick_settle(CoreState(..state, env: next)))
+    }
     protocol.Shutdown -> {
-      stop_components(state)
+      ffi.stop_supervisor(state.factory_pid, call_timeout_ms)
       actor.stop()
     }
     _ ->
@@ -163,24 +200,95 @@ fn start_insert(state: CoreState, reply, parent, schema) {
     Error(e) -> fail_client(state, reply, CoreEnvError(e))
     Ok(_) -> {
       let id = env.next_id(state.env)
-      case component.start(id, schema, state.subject) {
-        Error(e) ->
-          fail_client(
-            state,
-            reply,
-            CoreComponentStartFailed(id, string.inspect(e)),
-          )
-        Ok(handle) -> {
-          let pid = ffi.subject_pid(handle)
-          ffi.unlink(pid)
-          let monitor = ffi.monitor(pid)
-          let monitors = dict.insert(state.monitors, id, monitor)
-          let #(next_env, added) = env.add_component(state.env, schema, handle)
+      case launch(state, id, schema, parent) {
+        Error(e) -> fail_client(state, reply, e)
+        Ok(#(state, handle)) -> {
+          let #(next_env, added) =
+            env.add_component(state.env, parent, schema, handle)
           let work = Settling(Inserting(reply, added))
-          schedule(CoreState(..state, env: next_env, work:, monitors:))
+          schedule(CoreState(..state, env: next_env, work: work))
         }
       }
     }
+  }
+}
+
+fn launch(
+  state: CoreState,
+  id: ComponentId,
+  schema: ComponentSchema,
+  parent: Option(ComponentId),
+) -> Result(#(CoreState, component.ComponentHandle), CoreError) {
+  let parent_pid = case parent {
+    None -> Ok(None)
+    Some(parent_id) ->
+      case env.handle(state.env, parent_id) {
+        Ok(handle) -> Ok(Some(ffi.subject_pid(handle)))
+        Error(_) -> Error(CoreEnvError(UnknownComponent(parent_id)))
+      }
+  }
+  case parent_pid {
+    Error(e) -> Error(e)
+    Ok(parent_pid) -> {
+      let args =
+        component.StartArgs(
+          id: id,
+          schema: schema,
+          core: state.subject,
+          parent: parent_pid,
+        )
+      case factory_supervisor.start_child(state.factory, args) {
+        Error(error) ->
+          Error(CoreComponentStartFailed(id, string.inspect(error)))
+        Ok(started) -> {
+          let handle = started.data
+          let monitor = ffi.monitor(ffi.subject_pid(handle))
+          let monitors = dict.insert(state.monitors, id, monitor)
+          Ok(#(CoreState(..state, monitors: monitors), handle))
+        }
+      }
+    }
+  }
+}
+
+fn instantiate_from_component(
+  state: CoreState,
+  reply: ffi.Subject(Result(ComponentId, CoreError)),
+  parent: ComponentId,
+  schema: ComponentSchema,
+) {
+  case env.validate_instantiate_parent(state.env, parent) {
+    Error(e) -> {
+      ffi.send(reply, Error(CoreEnvError(e)))
+      state
+    }
+    Ok(_) -> {
+      let id = env.next_id(state.env)
+      case launch(state, id, schema, Some(parent)) {
+        Error(e) -> {
+          ffi.send(reply, Error(e))
+          state
+        }
+        Ok(#(state, handle)) -> {
+          let #(next_env, added) =
+            env.add_component(state.env, Some(parent), schema, handle)
+          ffi.send(reply, Ok(added))
+          kick_settle(CoreState(..state, env: next_env))
+        }
+      }
+    }
+  }
+}
+
+fn kick_settle(state: CoreState) {
+  case state.work {
+    Settling(_) -> schedule(state)
+    Idle ->
+      case env.state(state.env) {
+        Stable -> state
+        Unstable -> schedule(CoreState(..state, work: Settling(Background)))
+      }
+    _ -> state
   }
 }
 
@@ -390,13 +498,4 @@ fn monitor_owner(
   dict.to_list(monitors)
   |> list.find(fn(pair) { pair.1 == monitor })
   |> result.map(fn(pair) { pair.0 })
-}
-
-fn stop_components(state: CoreState) {
-  list.each(env.component_ids(state.env), fn(id) {
-    case env.handle(state.env, id) {
-      Ok(handle) -> component.send(handle, protocol.Stop)
-      Error(_) -> Nil
-    }
-  })
 }

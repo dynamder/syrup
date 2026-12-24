@@ -25,6 +25,12 @@ pub type CoreMessage {
     schema: ComponentSchema,
   )
   Retire(reply: ffi.Subject(Result(Outcome(Nil), CoreError)), id: ComponentId)
+  Instantiate(
+    reply: ffi.Subject(Result(ComponentId, CoreError)),
+    parent: ComponentId,
+    schema: ComponentSchema,
+  )
+  RetireSubtree(reply: ffi.Subject(Nil), root: ComponentId)
   Lookup(
     reply: ffi.Subject(Result(Outcome(Option(Value)), CoreError)),
     caller: ComponentId,

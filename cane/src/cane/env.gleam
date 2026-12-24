@@ -3,9 +3,9 @@
 import cane/component
 import cane/effect.{type ComponentSchema}
 import cane/types.{
-  type ComponentId, type EnvState, type Lifecycle, LifecycleActive,
-  LifecycleInactive, LifecycleLoading, LifecycleUnloading, Stable,
-  UnknownComponent, UnknownParent, Unstable,
+  type ComponentId, type EnvState, type Lifecycle, InstantiateFailed,
+  LifecycleActive, LifecycleInactive, LifecycleLoading, LifecycleUnloading,
+  Stable, UnknownComponent, UnknownParent, Unstable,
 }
 import gleam/dict.{type Dict}
 import gleam/int
@@ -26,6 +26,7 @@ type Pending {
 type Entry {
   Entry(
     handle: component.ComponentHandle,
+    parent: Option(ComponentId),
     schema: ComponentSchema,
     life: Lifecycle,
     retired: Bool,
@@ -74,11 +75,30 @@ pub fn validate_parent(env: Env, parent: Option(Int)) {
   }
 }
 
-pub fn add_component(env: Env, schema: ComponentSchema, handle) {
+pub fn validate_instantiate_parent(env: Env, parent: ComponentId) {
+  case dict.get(env.entries, parent) {
+    Error(_) -> Error(InstantiateFailed(parent, None, "parent does not exist"))
+    Ok(e) ->
+      case e.retired, e.life {
+        True, _ -> Error(InstantiateFailed(parent, None, "parent retired"))
+        False, LifecycleLoading -> Ok(Nil)
+        False, LifecycleActive -> Ok(Nil)
+        False, _ -> Error(InstantiateFailed(parent, None, "parent not serving"))
+      }
+  }
+}
+
+pub fn add_component(
+  env: Env,
+  parent: Option(ComponentId),
+  schema: ComponentSchema,
+  handle,
+) {
   let id = env.next_id
   let e =
     Entry(
       handle: handle,
+      parent: parent,
       schema: schema,
       life: LifecycleInactive,
       retired: False,
@@ -92,9 +112,41 @@ pub fn add_component(env: Env, schema: ComponentSchema, handle) {
 }
 
 pub fn mark_retired(env: Env, id: Int) {
-  case dict.get(env.entries, id) {
-    Error(_) -> Error(UnknownComponent(id))
-    Ok(e) -> Ok(put(Env(..env, state: Unstable), id, Entry(..e, retired: True)))
+  case dict.has_key(env.entries, id) {
+    True -> Ok(retire_subtree(env, id))
+    False -> Error(UnknownComponent(id))
+  }
+}
+
+pub fn retire_subtree(env: Env, root: Int) {
+  let targets =
+    dict.to_list(env.entries)
+    |> list.filter(fn(pair) { reaches(env, pair.0, root) })
+    |> list.map(fn(pair) { pair.0 })
+  mark_retired_ids(env, targets)
+}
+
+fn retire_descendants(env: Env, root: Int) {
+  let targets =
+    dict.to_list(env.entries)
+    |> list.filter(fn(pair) { pair.0 != root && reaches(env, pair.0, root) })
+    |> list.map(fn(pair) { pair.0 })
+  mark_retired_ids(env, targets)
+}
+
+fn mark_retired_ids(env: Env, ids: List(Int)) {
+  case ids {
+    [] -> env
+    _ -> {
+      let entries =
+        list.fold(ids, env.entries, fn(entries, id) {
+          case dict.get(entries, id) {
+            Error(_) -> entries
+            Ok(e) -> dict.insert(entries, id, Entry(..e, retired: True))
+          }
+        })
+      Env(..env, state: Unstable, entries: entries)
+    }
   }
 }
 
@@ -153,20 +205,21 @@ pub fn component_crashed(env: Env, id: Int) -> Result(Env, Nil) {
     Error(_) -> Error(Nil)
     Ok(_) -> {
       let keep = fn(_, owner) { owner != id }
-      Ok(
+      let env =
         Env(
           ..env,
           state: Unstable,
           entries: dict.delete(env.entries, id),
           providers: dict.filter(env.providers, keep),
-        ),
-      )
+        )
+      Ok(retire_subtree(env, id))
     }
   }
 }
 
 pub fn became_inactive(env: Env, id: Int) {
-  change(env, id, fn(e) {
+  env
+  |> change(id, fn(e) {
     Entry(
       ..e,
       life: LifecycleInactive,
@@ -174,6 +227,7 @@ pub fn became_inactive(env: Env, id: Int) {
       committed_view: dict.new(),
     )
   })
+  |> retire_descendants(id)
 }
 
 pub fn target_view(env: Env, id: Int) -> Result(Dict(String, Int), Nil) {
@@ -197,7 +251,7 @@ pub fn is_published_provider(env: Env, key: String, provider: Int) -> Bool {
     Ok(pid) ->
       pid == provider
       && case dict.get(env.entries, provider) {
-        Ok(Entry(life: LifecycleActive, ..)) -> True
+        Ok(Entry(life: LifecycleActive, retired: False, ..)) -> True
         _ -> False
       }
   }
@@ -333,7 +387,8 @@ fn resolve_view(env: Env, deps: List(String)) {
       Error(_) -> Error(Nil)
       Ok(pid) ->
         case dict.get(env.entries, pid) {
-          Ok(Entry(life: LifecycleActive, ..)) -> Ok(dict.insert(acc, key, pid))
+          Ok(Entry(life: LifecycleActive, retired: False, ..)) ->
+            Ok(dict.insert(acc, key, pid))
           _ -> Error(Nil)
         }
     }
@@ -368,4 +423,19 @@ fn has_dependents(env: Env, id: Int, provides: List(String)) {
 
 fn shares(left: List(String), right: List(String)) {
   list.any(left, fn(key) { list.contains(right, key) })
+}
+
+fn reaches(env: Env, id: Int, root: Int) {
+  case id == root {
+    True -> True
+    False ->
+      case dict.get(env.entries, id) {
+        Error(_) -> False
+        Ok(e) ->
+          case e.parent {
+            None -> False
+            Some(parent) -> reaches(env, parent, root)
+          }
+      }
+  }
 }

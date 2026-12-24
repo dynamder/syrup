@@ -1,9 +1,22 @@
+import cane/component
 import cane/effect as eff
 import cane/step_result as sr
 import cane/types
 import gleam/dynamic.{type Dynamic, nil}
 import gleam/dynamic/decode
 import gleam/list
+import gleam/option.{None}
+
+pub fn start_component(id, schema, core) {
+  let assert Ok(started) =
+    component.start(component.StartArgs(
+      id: id,
+      schema: schema,
+      core: core,
+      parent: None,
+    ))
+  started.data
+}
 
 pub fn done() -> eff.Effect {
   eff.Effect(fn(_) { #(eff.Done, done()) })

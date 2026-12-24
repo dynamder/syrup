@@ -1,0 +1,637 @@
+import cane/core
+import cane/custom
+import cane/effect as eff
+import cane/runtime/actor as rt
+import cane/runtime/ffi
+import cane/step_result as sr
+import cane/supervisor
+import cane/types
+import gleam/dynamic.{type Dynamic}
+import gleam/list
+import gleam/option.{None, Some}
+import gleam/otp/actor
+import support
+
+fn instantiate_then_provide(
+  tag: String,
+  child: eff.ComponentSchema,
+  report: ffi.Subject(#(String, Int)),
+  key: String,
+  value: Dynamic,
+) -> eff.Effect {
+  let after =
+    eff.Effect(fn(last) {
+      case last {
+        sr.Component(child_id) -> {
+          ffi.send(report, #(tag, child_id))
+          #(eff.Next(eff.Provide(key, value)), support.done())
+        }
+        _ -> #(eff.Abort, support.done())
+      }
+    })
+  eff.Effect(fn(_) { #(eff.Next(eff.Instantiate(child)), after) })
+}
+
+fn collect_ids(report: ffi.Subject(#(String, Int))) -> #(Int, Int) {
+  let first = receive_report(report)
+  let second = receive_report(report)
+  case first.0, second.0 {
+    "child", "grand" -> #(first.1, second.1)
+    "grand", "child" -> #(second.1, first.1)
+    _, _ -> panic as "unexpected report tags"
+  }
+}
+
+fn receive_report(report: ffi.Subject(#(String, Int))) -> #(String, Int) {
+  let assert Ok(pair) = ffi.receive(report, 3000)
+  pair
+}
+
+fn insert_tree(
+  handle: core.CoreHandle,
+  report: ffi.Subject(#(String, Int)),
+) -> #(Int, Int, Int) {
+  let grand =
+    support.provides_schema("grand", [], [#("grand", dynamic.string("g"))])
+  let child =
+    eff.schema("child", [], ["child"], fn() {
+      instantiate_then_provide(
+        "grand",
+        grand,
+        report,
+        "child",
+        dynamic.string("c"),
+      )
+    })
+  let parent =
+    eff.schema("parent", [], ["parent"], fn() {
+      instantiate_then_provide(
+        "child",
+        child,
+        report,
+        "parent",
+        dynamic.string("p"),
+      )
+    })
+  let assert Ok(out) = core.insert(handle, None, parent)
+  assert out.errors == []
+  let parent_id = out.value
+  let #(child_id, grand_id) = collect_ids(report)
+  assert parent_id < child_id
+  assert child_id < grand_id
+  #(parent_id, child_id, grand_id)
+}
+
+fn assert_string_lookup(
+  handle: core.CoreHandle,
+  caller: Int,
+  key: String,
+  expected: String,
+) {
+  let assert Ok(outcome) = core.lookup(handle, caller, key)
+  assert outcome.errors == []
+  let assert Some(value) = outcome.value
+  assert support.decode_string(value) == Ok(expected)
+}
+
+fn assert_unknown(handle: core.CoreHandle, caller: Int, key: String) {
+  let assert Error(error) = core.lookup(handle, caller, key)
+  assert error == types.CoreEnvError(types.UnknownComponent(caller))
+}
+
+type CallerMessage {
+  Run(run: fn() -> Nil)
+}
+
+fn caller_handler(
+  state: Nil,
+  message: CallerMessage,
+) -> actor.Next(Nil, CallerMessage) {
+  case message {
+    Run(run) -> {
+      run()
+      actor.continue(state)
+    }
+  }
+}
+
+fn start_caller() -> ffi.Subject(CallerMessage) {
+  let assert Ok(caller) = rt.start_with_subject(fn(_) { Nil }, caller_handler)
+  caller
+}
+
+fn blocking_run(gate_report: ffi.Subject(ffi.Subject(Nil))) -> eff.Custom {
+  fn() {
+    let gate = ffi.new_subject()
+    ffi.send(gate_report, gate)
+    let _ = ffi.receive(gate, 5000)
+    dynamic.nil()
+  }
+}
+
+fn child_provider_schema(
+  report: ffi.Subject(#(String, Int)),
+) -> eff.ComponentSchema {
+  let grand =
+    support.provides_schema("grand", [], [#("grand", dynamic.string("g"))])
+  eff.schema("child", [], ["child"], fn() {
+    instantiate_then_provide(
+      "grand",
+      grand,
+      report,
+      "child",
+      dynamic.string("c"),
+    )
+  })
+}
+
+fn parent_gate_effect(
+  child: eff.ComponentSchema,
+  report: ffi.Subject(#(String, Int)),
+  gate_report: ffi.Subject(ffi.Subject(Nil)),
+) -> eff.Effect {
+  let after_custom = eff.Effect(fn(_) { #(eff.Abort, support.done()) })
+  let after =
+    eff.Effect(fn(last) {
+      case last {
+        sr.Component(child_id) -> {
+          ffi.send(report, #("child", child_id))
+          #(eff.Next(eff.Custom(blocking_run(gate_report))), after_custom)
+        }
+        _ -> #(eff.Abort, support.done())
+      }
+    })
+  eff.Effect(fn(_) { #(eff.Next(eff.Instantiate(child)), after) })
+}
+
+fn parent_panic_effect(
+  child: eff.ComponentSchema,
+  report: ffi.Subject(#(String, Int)),
+  gate_report: ffi.Subject(ffi.Subject(Nil)),
+) -> eff.Effect {
+  let after_custom = eff.Effect(fn(_) { panic as "parent-boom" })
+  let after =
+    eff.Effect(fn(last) {
+      case last {
+        sr.Component(child_id) -> {
+          ffi.send(report, #("child", child_id))
+          #(eff.Next(eff.Custom(blocking_run(gate_report))), after_custom)
+        }
+        _ -> #(eff.Abort, support.done())
+      }
+    })
+  eff.Effect(fn(_) { #(eff.Next(eff.Instantiate(child)), after) })
+}
+
+fn started_async(core_handle, schema, done) {
+  let caller = start_caller()
+  let run = fn() {
+    let result = core.insert(core_handle, None, schema)
+    ffi.send(done, result)
+  }
+  ffi.send(caller, Run(run))
+}
+
+type WatchMessage {
+  Watch(pid: ffi.Pid)
+  Down(reason: String)
+}
+
+fn watch_handler(
+  state: ffi.Subject(String),
+  message: WatchMessage,
+) -> actor.Next(ffi.Subject(String), WatchMessage) {
+  case message {
+    Watch(pid) -> {
+      ffi.monitor(pid)
+      ffi.send(state, "watching")
+      actor.continue(state)
+    }
+    Down(_reason) -> {
+      ffi.send(state, "stopped")
+      actor.continue(state)
+    }
+  }
+}
+
+pub fn instantiate_builds_tree_and_lookup_test() {
+  let assert Ok(handle) = core.start()
+  let report = ffi.new_subject()
+  let #(parent_id, child_id, grand_id) = insert_tree(handle, report)
+  assert_string_lookup(handle, parent_id, "parent", "p")
+  assert_string_lookup(handle, child_id, "child", "c")
+  assert_string_lookup(handle, grand_id, "grand", "g")
+
+  let observer =
+    support.schema_done("observer", ["parent", "child", "grand"], [])
+  let assert Ok(obs_out) = core.insert(handle, None, observer)
+  assert obs_out.errors == []
+  let observer_id = obs_out.value
+  assert_string_lookup(handle, observer_id, "parent", "p")
+  assert_string_lookup(handle, observer_id, "child", "c")
+  assert_string_lookup(handle, observer_id, "grand", "g")
+  let assert Ok(settled) = core.settle(handle)
+  assert settled.value == types.Stable
+  assert settled.errors == []
+
+  let assert Ok(obs_retired) = core.retire(handle, observer_id)
+  assert obs_retired.errors == []
+  let assert Ok(parent_retired) = core.retire(handle, parent_id)
+  assert parent_retired.errors == []
+  let assert Ok(cleaned) = core.settle(handle)
+  assert cleaned.value == types.Stable
+  assert cleaned.errors == []
+}
+
+pub fn retire_child_then_parent_cleanup_is_idempotent_test() {
+  let assert Ok(handle) = core.start()
+  let report = ffi.new_subject()
+  let #(parent_id, child_id, grand_id) = insert_tree(handle, report)
+
+  let assert Ok(child_retired) = core.retire(handle, child_id)
+  assert child_retired.errors == []
+  let assert Ok(settled) = core.settle(handle)
+  assert settled.value == types.Stable
+  assert settled.errors == []
+  assert_unknown(handle, child_id, "child")
+  assert_unknown(handle, grand_id, "grand")
+  assert_string_lookup(handle, parent_id, "parent", "p")
+
+  let assert Ok(parent_retired) = core.retire(handle, parent_id)
+  assert parent_retired.errors == []
+  let assert Ok(cleaned) = core.settle(handle)
+  assert cleaned.value == types.Stable
+  assert cleaned.errors == []
+  assert_unknown(handle, parent_id, "parent")
+}
+
+pub fn retire_parent_tears_down_full_subtree_test() {
+  let assert Ok(handle) = core.start()
+  let report = ffi.new_subject()
+  let #(parent_id, child_id, grand_id) = insert_tree(handle, report)
+
+  let assert Ok(retired) = core.retire(handle, parent_id)
+  assert retired.errors == []
+  let assert Ok(settled) = core.settle(handle)
+  assert settled.value == types.Stable
+  assert settled.errors == []
+  assert_unknown(handle, parent_id, "parent")
+  assert_unknown(handle, child_id, "child")
+  assert_unknown(handle, grand_id, "grand")
+}
+
+pub fn parent_abort_retires_subtree_and_dependent_test() {
+  let assert Ok(handle) = core.start()
+  let events = ffi.new_subject()
+  let report = ffi.new_subject()
+  let gate_report = ffi.new_subject()
+  let observer =
+    eff.schema("observer", ["child", "grand"], [], fn() {
+      support.custom_then_done_effect(fn() {
+        ffi.send(events, "observer-started")
+        dynamic.nil()
+      })
+    })
+  let assert Ok(obs_out) = core.insert(handle, None, observer)
+  assert obs_out.errors == []
+  let observer_id = obs_out.value
+
+  let child = child_provider_schema(report)
+  let parent =
+    eff.schema("parent", [], [], fn() {
+      parent_gate_effect(child, report, gate_report)
+    })
+  let done = ffi.new_subject()
+  started_async(handle, parent, done)
+
+  let #(child_id, grand_id) = collect_ids(report)
+  assert ffi.receive(events, 5000) == Ok("observer-started")
+  let assert Ok(gate) = ffi.receive(gate_report, 3000)
+  ffi.send(gate, Nil)
+
+  let assert Ok(result) = ffi.receive(done, 5000)
+  let assert Ok(outcome) = result
+  assert outcome.errors == []
+  let parent_id = outcome.value
+  assert_unknown(handle, child_id, "child")
+  assert_unknown(handle, grand_id, "grand")
+  let assert Ok(observer_lookup) = core.lookup(handle, observer_id, "child")
+  assert observer_lookup.value == None
+  assert observer_lookup.errors == []
+  let assert Ok(parent_lookup) = core.lookup(handle, parent_id, "parent")
+  assert parent_lookup.value == None
+  assert parent_lookup.errors == []
+  let assert Ok(settled) = core.settle(handle)
+  assert settled.value == types.Stable
+  assert settled.errors == []
+
+  let assert Ok(parent_retired) = core.retire(handle, parent_id)
+  assert parent_retired.errors == []
+  let assert Ok(obs_retired) = core.retire(handle, observer_id)
+  assert obs_retired.errors == []
+  let assert Ok(cleaned) = core.settle(handle)
+  assert cleaned.value == types.Stable
+  assert cleaned.errors == []
+}
+
+pub fn parent_crash_cleans_subtree_and_dependents_test() {
+  let assert Ok(handle) = core.start()
+  let events = ffi.new_subject()
+  let report = ffi.new_subject()
+  let gate_report = ffi.new_subject()
+  let observer =
+    eff.schema("observer", ["child", "grand"], [], fn() {
+      support.custom_then_done_effect(fn() {
+        custom.register_undo(fn() { ffi.send(events, "observer-undone") })
+        ffi.send(events, "observer-started")
+        dynamic.nil()
+      })
+    })
+  let assert Ok(obs_out) = core.insert(handle, None, observer)
+  assert obs_out.errors == []
+  let observer_id = obs_out.value
+
+  let child = child_provider_schema(report)
+  let parent =
+    eff.schema("parent", [], [], fn() {
+      parent_panic_effect(child, report, gate_report)
+    })
+  let done = ffi.new_subject()
+  started_async(handle, parent, done)
+
+  let #(child_id, grand_id) = collect_ids(report)
+  assert ffi.receive(events, 5000) == Ok("observer-started")
+  let assert Ok(gate) = ffi.receive(gate_report, 3000)
+  ffi.send(gate, Nil)
+
+  let assert Ok(result) = ffi.receive(done, 5000)
+  let assert Ok(outcome) = result
+  let parent_id = outcome.value
+  assert list.any(outcome.errors, fn(error) {
+    case error {
+      types.ComponentCrashed(id, _) -> id == parent_id
+      _ -> False
+    }
+  })
+  assert !list.any(outcome.errors, fn(error) {
+    case error {
+      types.ComponentCrashed(id, _) -> id == observer_id
+      _ -> False
+    }
+  })
+  assert ffi.receive(events, 3000) == Ok("observer-undone")
+  assert_unknown(handle, parent_id, "parent")
+  assert_unknown(handle, child_id, "child")
+  assert_unknown(handle, grand_id, "grand")
+  let assert Ok(observer_lookup) = core.lookup(handle, observer_id, "child")
+  assert observer_lookup.value == None
+  let assert Ok(settled) = core.settle(handle)
+  assert settled.value == types.Stable
+  assert settled.errors == []
+
+  let fresh =
+    support.provides_schema("fresh", [], [#("fresh", dynamic.string("ok"))])
+  let assert Ok(fresh_out) = core.insert(handle, None, fresh)
+  assert fresh_out.errors == []
+  assert_string_lookup(handle, fresh_out.value, "fresh", "ok")
+  let assert Ok(obs_retired) = core.retire(handle, observer_id)
+  assert obs_retired.errors == []
+  let assert Ok(fresh_retired) = core.retire(handle, fresh_out.value)
+  assert fresh_retired.errors == []
+  let assert Ok(cleaned) = core.settle(handle)
+  assert cleaned.value == types.Stable
+  assert cleaned.errors == []
+}
+
+pub fn child_crash_propagates_to_parent_test() {
+  let assert Ok(handle) = core.start()
+  let report = ffi.new_subject()
+  let child_gate = ffi.new_subject()
+  let child_run = fn() {
+    let gate = ffi.new_subject()
+    ffi.send(child_gate, gate)
+    let _ = ffi.receive(gate, 5000)
+    dynamic.nil()
+  }
+  let child_after = eff.Effect(fn(_) { panic as "child-boom" })
+  let child =
+    eff.schema("child", [], [], fn() {
+      eff.Effect(fn(_) { #(eff.Next(eff.Custom(child_run)), child_after) })
+    })
+  let parent_after =
+    eff.Effect(fn(last) {
+      case last {
+        sr.Component(child_id) -> {
+          ffi.send(report, #("child", child_id))
+          #(eff.Done, support.done())
+        }
+        _ -> #(eff.Abort, support.done())
+      }
+    })
+  let parent =
+    eff.schema("parent", [], [], fn() {
+      eff.Effect(fn(_) { #(eff.Next(eff.Instantiate(child)), parent_after) })
+    })
+  let done = ffi.new_subject()
+  started_async(handle, parent, done)
+
+  let #(child_id, _) = collect_ids_single(report)
+  let assert Ok(gate) = ffi.receive(child_gate, 5000)
+  ffi.send(gate, Nil)
+
+  let assert Ok(result) = ffi.receive(done, 5000)
+  let assert Ok(outcome) = result
+  let parent_id = outcome.value
+  assert list.any(outcome.errors, fn(error) {
+    case error {
+      types.ComponentCrashed(id, _) -> id == child_id
+      _ -> False
+    }
+  })
+  await_removed(handle, parent_id, "parent")
+  let assert Ok(settled) = core.settle(handle)
+  let errors = list.append(outcome.errors, settled.errors)
+  assert list.any(errors, fn(error) {
+    case error {
+      types.ComponentCrashed(id, _) -> id == parent_id
+      _ -> False
+    }
+  })
+  assert settled.value == types.Stable
+  assert_unknown(handle, parent_id, "parent")
+  assert_unknown(handle, child_id, "child")
+
+  let fresh =
+    support.provides_schema("fresh", [], [#("fresh", dynamic.string("ok"))])
+  let assert Ok(fresh_out) = core.insert(handle, None, fresh)
+  assert fresh_out.errors == []
+  assert_string_lookup(handle, fresh_out.value, "fresh", "ok")
+}
+
+fn await_removed(handle: core.CoreHandle, caller: Int, key: String) {
+  let delay = ffi.new_subject()
+  await_removed_loop(handle, caller, key, delay, 100)
+}
+
+fn await_removed_loop(handle, caller, key, delay, attempts) {
+  case attempts <= 0 {
+    True -> Nil
+    False ->
+      case core.lookup(handle, caller, key) {
+        Error(_) -> Nil
+        Ok(_) -> {
+          let _ = ffi.receive(delay, 20)
+          await_removed_loop(handle, caller, key, delay, attempts - 1)
+        }
+      }
+  }
+}
+
+fn collect_ids_single(report: ffi.Subject(#(String, Int))) -> #(Int, Int) {
+  let pair = receive_report(report)
+  assert pair.0 == "child"
+  #(pair.1, 0)
+}
+
+pub fn supervisor_stop_terminates_components_test() {
+  let assert Ok(supervised) = supervisor.start()
+  let observed = ffi.new_subject()
+  let handler = fn(_key, op, _arg, current) {
+    case op {
+      "capture" -> {
+        let owned = ffi.new_subject()
+        ffi.send(observed, ffi.subject_pid(owned))
+        let value = case current {
+          Some(existing) -> existing
+          None -> dynamic.string("")
+        }
+        Ok(#(value, dynamic.string("captured")))
+      }
+      _ -> Error("unknown op")
+    }
+  }
+  let provider =
+    eff.schema("provider", [], ["k"], fn() {
+      support.provide_effect([#("k", dynamic.string("v"))])
+    })
+    |> eff.with_operation(handler)
+  let assert Ok(provider_out) = core.insert(supervised.core, None, provider)
+  assert provider_out.errors == []
+  let caller =
+    eff.schema("caller", ["k"], [], fn() {
+      support.once(eff.Operate(key: "k", op: "capture", arg: dynamic.nil()))
+    })
+  let assert Ok(caller_out) = core.insert(supervised.core, None, caller)
+  assert caller_out.errors == []
+  let assert Ok(provider_pid) = ffi.receive(observed, 3000)
+
+  let watched = ffi.new_subject()
+  let assert Ok(watcher) =
+    rt.start_with_down(fn(_) { Ok(watched) }, watch_handler, fn(_, _, _) {
+      Down("down")
+    })
+  ffi.send(watcher, Watch(provider_pid))
+  assert ffi.receive(watched, 3000) == Ok("watching")
+
+  supervisor.stop(supervised)
+  assert ffi.receive(watched, 3000) == Ok("stopped")
+}
+
+pub fn inserted_child_under_parent_removed_on_parent_retire_test() {
+  let assert Ok(handle) = core.start()
+  let parent =
+    support.provides_schema("parent", [], [#("parent", dynamic.string("p"))])
+  let assert Ok(parent_out) = core.insert(handle, None, parent)
+  assert parent_out.errors == []
+  let parent_id = parent_out.value
+  let child =
+    support.provides_schema("child", [], [#("child", dynamic.string("c"))])
+  let assert Ok(child_out) = core.insert(handle, Some(parent_id), child)
+  assert child_out.errors == []
+  let child_id = child_out.value
+  let grand =
+    support.provides_schema("grand", [], [#("grand", dynamic.string("g"))])
+  let assert Ok(grand_out) = core.insert(handle, Some(child_id), grand)
+  assert grand_out.errors == []
+  let grand_id = grand_out.value
+  let unrelated =
+    support.provides_schema("unrelated", [], [#("u", dynamic.string("u"))])
+  let assert Ok(other_out) = core.insert(handle, None, unrelated)
+  assert other_out.errors == []
+  let other_id = other_out.value
+  assert_string_lookup(handle, child_id, "child", "c")
+  assert_string_lookup(handle, grand_id, "grand", "g")
+
+  let assert Ok(retired) = core.retire(handle, parent_id)
+  assert retired.errors == []
+  let assert Ok(settled) = core.settle(handle)
+  assert settled.value == types.Stable
+  assert settled.errors == []
+  assert_unknown(handle, parent_id, "parent")
+  assert_unknown(handle, child_id, "child")
+  assert_unknown(handle, grand_id, "grand")
+  assert_string_lookup(handle, other_id, "u", "u")
+
+  let assert Ok(other_retired) = core.retire(handle, other_id)
+  assert other_retired.errors == []
+  let assert Ok(cleaned) = core.settle(handle)
+  assert cleaned.value == types.Stable
+  assert cleaned.errors == []
+}
+
+pub fn parent_view_change_unload_retires_attached_descendants_test() {
+  let assert Ok(handle) = core.start()
+  let dep = support.provides_schema("dep", [], [#("dep", dynamic.string("d"))])
+  let assert Ok(dep_out) = core.insert(handle, None, dep)
+  assert dep_out.errors == []
+  let dep_id = dep_out.value
+  let parent =
+    support.provides_schema("parent", ["dep"], [
+      #("parentkey", dynamic.string("p")),
+    ])
+  let assert Ok(parent_out) = core.insert(handle, None, parent)
+  assert parent_out.errors == []
+  let parent_id = parent_out.value
+  let child =
+    support.provides_schema("child", [], [#("child", dynamic.string("c"))])
+  let assert Ok(child_out) = core.insert(handle, Some(parent_id), child)
+  assert child_out.errors == []
+  let child_id = child_out.value
+  let grand =
+    support.provides_schema("grand", [], [#("grand", dynamic.string("g"))])
+  let assert Ok(grand_out) = core.insert(handle, Some(child_id), grand)
+  assert grand_out.errors == []
+  let grand_id = grand_out.value
+  let unrelated =
+    support.provides_schema("unrelated", [], [
+      #("unrelated", dynamic.string("u")),
+    ])
+  let assert Ok(unrelated_out) = core.insert(handle, None, unrelated)
+  assert unrelated_out.errors == []
+  let unrelated_id = unrelated_out.value
+
+  assert_string_lookup(handle, parent_id, "parentkey", "p")
+  assert_string_lookup(handle, child_id, "child", "c")
+  assert_string_lookup(handle, grand_id, "grand", "g")
+
+  let assert Ok(dep_retired) = core.retire(handle, dep_id)
+  assert dep_retired.errors == []
+  let assert Ok(settled) = core.settle(handle)
+  assert settled.value == types.Stable
+  assert settled.errors == []
+  assert_unknown(handle, dep_id, "dep")
+  assert_unknown(handle, child_id, "child")
+  assert_unknown(handle, grand_id, "grand")
+  let assert Ok(parent_lookup) = core.lookup(handle, parent_id, "parentkey")
+  assert parent_lookup.value == None
+  assert parent_lookup.errors == []
+  assert_string_lookup(handle, unrelated_id, "unrelated", "u")
+
+  let assert Ok(parent_retired) = core.retire(handle, parent_id)
+  assert parent_retired.errors == []
+  let assert Ok(unrelated_retired) = core.retire(handle, unrelated_id)
+  assert unrelated_retired.errors == []
+  let assert Ok(cleaned) = core.settle(handle)
+  assert cleaned.value == types.Stable
+  assert cleaned.errors == []
+}
