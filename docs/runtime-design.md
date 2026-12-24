@@ -14,7 +14,7 @@
 | System / 全局状态 | **Environment** | 全局状态：EnvState + Component registry |
 | GlobalPhase | **EnvState** | `Stable` / `Unstable` |
 | Realm | **Namespace** | key 的解析作用域 |
-| HostRequest / Host | **Custom** | 任意宿主副作用闭包 `fn() -> Nil` |
+| HostRequest / Host | **Custom** | 宿主副作用闭包 `fn() -> Dynamic`；返回的 Dynamic 是 Custom 结果，不是 key 的 Value |
 | 论文 Value | **Dynamic** | Gleam 的 `gleam/dynamic.Dynamic`，每个 key 的语义由契约解释 |
 | Effect iterator | **Effect** | 组件加载/卸载的 effect 状态机 |
 
@@ -100,7 +100,7 @@ fn lookup(env: &Environment, caller: ComponentId, key: Key) -> Option<&Value> {
 
 不需要 key：
 
-- 没有共享、没有替换需求的一次性 OS/终端 I/O；直接走 `Step::Custom(fn() -> Nil)`。
+- 没有共享、没有替换需求的一次性 OS/终端 I/O；直接走 `Step::Custom(fn() -> Dynamic)`。
 - 只有需要自动补偿时，才让 Custom 闭包自己登记 inverse/undo。
 
 ## 2. 分层状态机
@@ -178,7 +178,7 @@ enum EffectStep {
     Abort,  // -> Unloading（论文缺失，需扩展）
 }
 
-type Custom = fn() -> Nil; // 任意宿主副作用闭包
+type Custom = fn() -> Dynamic; // 宿主副作用闭包；返回的 Dynamic 是 Custom 结果，语义上不是 key 的 Value
 
 enum Step {
     Provide { key: Key, value: Value },
@@ -191,6 +191,7 @@ enum StepResult {
     Nothing,
     Value(Value),
     Component(ComponentId),
+    Custom(Dynamic), // Custom 步骤返回的宿主结果，与 key 的 Value 语义区分
 }
 
 enum Undo {
@@ -219,7 +220,7 @@ impl Effect for InitEffect {
                 EffectStep::Next(Step::Custom(|| start_db()))
             }
             InitPhase::WaitDb => match last {
-                StepResult::Value(v) if is_ok(&v) => {
+                StepResult::Custom(v) if is_ok(&v) => {
                     self.phase = InitPhase::WaitLogin;
                     EffectStep::Next(Step::Custom(|| login()))
                 }
@@ -244,7 +245,7 @@ impl Effect for InitEffect {
 | `Provide` | 当前 Component.table | 当前 Component.undo | `StepResult::Nothing` |
 | `Operate` | provider Component.table | 当前 Component.undo | `StepResult::Value(outcome)` |
 | `Instantiate` | Environment.components 插入子 Component（Inactive） | 当前 Component.undo（retire 子树） | `StepResult::Component(child_id)` |
-| `Custom(fn() -> Nil)` | 宿主/worker 执行闭包 | 可选写入当前 Component.undo | 默认无结果，闭包可自行回传 |
+| `Custom(fn() -> Dynamic)` | 交给 OTP Task/worker 进程独立执行闭包；不是 key 上的操作 | 可选写入当前 Component.undo | 返回 Dynamic，作为 `StepResult::Custom(Dynamic)` 回喂 |
 | `Done` | Loading → Active | 保留 undo/view | 迭代结束 |
 | `Abort` | Loading → Unloading | 执行已有 undo | 迭代结束 |
 
@@ -260,7 +261,7 @@ impl Effect for InitEffect {
 |---|---|
 | Component | 一个 BEAM process（`gleam/otp/actor`） |
 | ComponentSchema | 不可变模块数据 |
-| Environment / EnvState | orchestrator actor 持有的全局状态 |
+| Environment / EnvState | core actor（orchestrator）持有的整个 Env 状态机 |
 | ComponentState | actor state |
 | Component 消息 | actor message enum |
 | 动态 Component 创建 | `factory_supervisor` |
@@ -271,17 +272,19 @@ impl Effect for InitEffect {
 | 同步 Operate | `process.call` |
 | 异步事件 | `process.send` |
 | 定时/超时 | `process.send_after` |
-| provider 注册表 | orchestrator + ETS 缓存 |
-| Custom 闭包 | worker/Task process 执行，结果消息回喂 |
+| provider 注册表 | core actor + ETS 缓存 |
+| Custom 闭包 | OTP Task/worker process 独立执行，Custom 结果消息回喂 |
 | Namespace | 注册表按 Namespace 分区解析 key |
 
 调度分工：
 
 ```text
-Orchestrator：Insert / Retire / 激活 / 卸载 / 依赖图 / provider claims / Component DOWN
-Provider Component：Operate 直接进 provider mailbox 串行执行，不经过 Orchestrator
-Custom 闭包：worker 进程执行，完成后消息回喂调用 Component
+Core actor（Orchestrator）：持有整个 Env 状态机；处理 Insert / Retire / 激活 / 卸载 / 依赖图 / provider claims / Component DOWN
+Provider Component：Operate 直接进 provider mailbox 串行执行，不经过 Core actor
+Custom 闭包：交给 OTP Task/worker 进程独立执行，完成后以 Custom 结果消息回喂调用 Component；它不是 key 上的操作
 ```
+
+内核测试：Env 状态机位于 core actor；Custom 执行器等 OTP 边界可注入 mock，内核语义可在不启动真实副作用进程的情况下确定性测试。Custom 返回的 `Dynamic` 只作为 `StepResult::Custom(Dynamic)` 回喂，不与 key 的 `StepResult::Value(Value)` 混用。
 
 `process.call` 等价于：发送带 reply Subject 的消息，然后 current process selective receive 等 reply/DOWN/timeout；只有当前进程阻塞，BEAM 调度器继续运行其他进程。
 
