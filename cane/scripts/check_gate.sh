@@ -13,7 +13,7 @@ report_forbidden_imports() {
 }
 
 report_misplaced_ffi() {
-  if grep -rnE 'erlang:|@external[[:space:]]*\([[:space:]]*erlang([^A-Za-z0-9_]|$)' --include='*.gleam' src test | grep -vE '^src.cane.runtime.'; then
+  if grep -rnE 'erlang:|@external[[:space:]]*\([[:space:]]*erlang([^A-Za-z0-9_]|$)' --include='*.gleam' src test | grep -vE '^src[/\\]cane[/\\]runtime[/\\]'; then
     echo 'FAIL: erlang FFI 标记只允许出现在 src/cane/runtime/' >&2
     status=1
   fi
