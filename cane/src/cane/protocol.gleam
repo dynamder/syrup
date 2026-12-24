@@ -11,6 +11,13 @@ import gleam/option.{type Option}
 
 pub const call_timeout_ms = 5000
 
+pub const operate_timeout_ms = 1000
+
+pub const timeout_reason = "timeout"
+
+pub type OperateResult =
+  Result(#(Option(Value), Value), String)
+
 pub type CoreMessage {
   Insert(
     reply: ffi.Subject(Result(Outcome(ComponentId), CoreError)),
@@ -28,6 +35,12 @@ pub type CoreMessage {
     reply: ffi.Subject(Result(Dict(Key, ComponentId), Nil)),
     id: ComponentId,
   )
+  GetProviderHandle(
+    reply: ffi.Subject(Result(ffi.Subject(ComponentMessage), Nil)),
+    provider: ComponentId,
+  )
+  ComponentDown(monitor: ffi.MonitorRef, reason: String)
+  ProviderUnresponsive(provider: ComponentId)
   FromComponent(event: ComponentEvent)
   Shutdown
 }
@@ -47,6 +60,12 @@ pub type ComponentMessage {
   ContinueUnload
   ResolveKey(key: Key)
   ReadBinding(key: Key)
+  Operate(reply: ffi.Subject(OperateResult), key: Key, op: String, arg: Value)
+  RestoreBinding(
+    reply: ffi.Subject(Result(Nil, String)),
+    key: Key,
+    previous: Option(Value),
+  )
   CustomFinished(result: CustomResult)
   Stop
 }

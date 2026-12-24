@@ -5,6 +5,7 @@ import cane/protocol
 import cane/runtime/actor as rt
 import cane/runtime/ffi
 import cane/step_result as sr
+import cane/types
 import gleam/dict.{type Dict}
 import gleam/dynamic
 import gleam/option.{None, Some}
@@ -203,4 +204,58 @@ pub fn loading_boundary_stops_on_view_change_test() {
   let assert Ok(protocol.FromComponent(protocol.BindingValue(None))) =
     ffi.receive(events, 1000)
   assert ffi.receive(events, 100) == Error(Nil)
+}
+
+type DyingCoreState {
+  DyingCoreState(events: ffi.Subject(protocol.CoreMessage))
+}
+
+fn handle_dying_core(
+  state: DyingCoreState,
+  message: protocol.CoreMessage,
+) -> actor.Next(DyingCoreState, protocol.CoreMessage) {
+  case message {
+    protocol.CheckView(_, _) -> actor.stop()
+    protocol.FromComponent(event) -> {
+      ffi.send(state.events, protocol.FromComponent(event))
+      actor.continue(state)
+    }
+    _ -> actor.stop()
+  }
+}
+
+fn start_dying_core() -> ffi.Subject(protocol.CoreMessage) {
+  let events = ffi.new_subject()
+  let state = DyingCoreState(events)
+  let assert Ok(subject) =
+    rt.start_with_subject(fn(_) { state }, handle_dying_core)
+  subject
+}
+
+pub fn component_core_query_failures_unload_without_crashing_test() {
+  let #(core, events) = start_fake_core([Error(Nil)], Ok(dict.new()))
+  let schema = support.schema_done("viewer", [], [])
+  let assert Ok(handle) = component.start(4, schema, core)
+  component.send(handle, protocol.StartLoad(dict.new()))
+  assert ffi.receive(events, 1000)
+    == Ok(
+      protocol.FromComponent(protocol.EnteredUnloading(
+        4,
+        [types.CoreUnavailable(4, "view unavailable")],
+        True,
+      )),
+    )
+  component.send(handle, protocol.ContinueUnload)
+  assert ffi.receive(events, 1000)
+    == Ok(protocol.FromComponent(protocol.BecameInactive(4, [])))
+
+  let dying = start_dying_core()
+  let assert Ok(handle2) = component.start(5, schema, dying)
+  component.send(handle2, protocol.StartLoad(dict.new()))
+  let reply = ffi.new_subject()
+  component.send(
+    handle2,
+    protocol.Operate(reply, "k", "noop", dynamic.string("x")),
+  )
+  assert ffi.receive(reply, 1000) == Ok(Error("provider not active"))
 }

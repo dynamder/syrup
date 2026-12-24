@@ -5,6 +5,8 @@ pub type Subject(message)
 
 pub type Pid
 
+pub type MonitorRef
+
 @external(erlang, "cane_runtime_ffi", "identity")
 pub fn coerce_subject(a: anything) -> Subject(message)
 
@@ -41,3 +43,25 @@ pub fn spawn_custom(
 
 @external(erlang, "cane_runtime_ffi", "register_undo")
 pub fn register_undo(run: fn() -> Nil) -> Nil
+
+@external(erlang, "cane_runtime_ffi", "subject_pid")
+pub fn subject_pid(subject: Subject(message)) -> Pid
+
+@external(erlang, "cane_runtime_ffi", "monitor_process")
+pub fn monitor(pid: Pid) -> MonitorRef
+
+@external(erlang, "cane_runtime_ffi", "unlink_process")
+pub fn unlink(pid: Pid) -> Nil
+
+@external(erlang, "cane_runtime_ffi", "demonitor_process")
+pub fn demonitor(ref: MonitorRef) -> Nil
+
+@external(erlang, "cane_runtime_ffi", "safe_call")
+pub fn safe_call(
+  subject: Subject(message),
+  timeout: Int,
+  make: fn(Subject(reply)) -> message,
+) -> Result(reply, String)
+
+@external(erlang, "cane_runtime_ffi", "kill_process")
+pub fn kill_process(pid: Pid) -> Nil

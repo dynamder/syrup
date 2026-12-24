@@ -7,13 +7,15 @@ import cane/runtime/actor as rt
 import cane/runtime/ffi
 import cane/step_result as sr
 import cane/types.{
-  type ComponentId, type Key, type Value, CustomFailed, DuplicateProvide,
-  UndeclaredProvide, UndoFailed, UnsupportedStep,
+  type ComponentId, type Key, type OperationHandler, type Value, CoreUnavailable,
+  CustomFailed, DuplicateProvide, OperateFailed, OperateProviderMissing,
+  UndeclaredProvide, UndoFailed, UndoProviderMissing, UnsupportedStep,
 }
 import cane/undo
 import gleam/dict.{type Dict}
+import gleam/dynamic.{type Dynamic}
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/string
 
@@ -89,6 +91,13 @@ fn handle_message(state: ActorState, message: protocol.ComponentMessage) {
       emit(state, protocol.BindingValue(value))
       actor.continue(state)
     }
+    protocol.Operate(reply, key, op, arg) -> {
+      let #(state, result) = provider_operate(state, key, op, arg)
+      ffi.send(reply, result)
+      actor.continue(state)
+    }
+    protocol.RestoreBinding(reply, key, previous) ->
+      restore_binding(state, reply, key, previous)
     protocol.CustomFinished(result) ->
       actor.continue(custom_done(state, result))
     protocol.Stop -> actor.stop()
@@ -101,9 +110,11 @@ fn run_loading(state: ActorState) {
       case state.stopping {
         True -> unload(state, [], False)
         False ->
-          case view_unchanged(state) {
-            False -> unload(state, [], False)
-            True ->
+          case check_view(state) {
+            Error(reason) ->
+              unload(state, [CoreUnavailable(state.id, reason)], True)
+            Ok(False) -> unload(state, [], False)
+            Ok(True) ->
               case eff.step(effect, input) {
                 #(eff.Next(step), next) -> apply_step(state, step, next)
                 #(eff.Done, _) -> activate(state)
@@ -115,23 +126,23 @@ fn run_loading(state: ActorState) {
   }
 }
 
-fn view_unchanged(state: ActorState) -> Bool {
+fn check_view(state: ActorState) -> Result(Bool, String) {
   case
-    ffi.call(state.core, protocol.call_timeout_ms, fn(reply) {
+    ffi.safe_call(state.core, protocol.call_timeout_ms, fn(reply) {
       protocol.CheckView(reply, state.id)
     })
   {
-    Ok(target) -> target == state.view
-    Error(_) -> False
+    Ok(Ok(target)) -> Ok(target == state.view)
+    Ok(Error(_)) -> Error("view unavailable")
+    Error(reason) -> Error(reason)
   }
 }
 
 fn apply_step(state: ActorState, step: eff.Step, next: eff.Effect) {
   case step {
     eff.Provide(key, value) -> provide(state, key, value, next)
+    eff.Operate(key, op, arg) -> operate(state, key, op, arg, next)
     eff.Custom(run) -> start_custom(state, run, next)
-    eff.Operate(..) ->
-      unload(state, [UnsupportedStep(state.id, "operate")], True)
     eff.Instantiate(..) ->
       unload(state, [UnsupportedStep(state.id, "instantiate")], True)
   }
@@ -150,6 +161,160 @@ fn provide(state: ActorState, key, value, next) {
           let state = ActorState(..state, undo: [item, ..state.undo])
           let state = ActorState(..state, phase: Loading(next, sr.Nothing))
           run_loading(state)
+        }
+      }
+  }
+}
+
+fn operate(state: ActorState, key, op, arg, next) {
+  case dict.get(state.view, key) {
+    Ok(provider) ->
+      case provider != state.id {
+        True -> foreign_operate(state, provider, key, op, arg, next)
+        False -> operate_own_or_missing(state, key, op, arg, next)
+      }
+    Error(_) -> operate_own_or_missing(state, key, op, arg, next)
+  }
+}
+
+fn operate_own_or_missing(state: ActorState, key, op, arg, next) {
+  case list.contains(state.schema.provides, key) {
+    True -> own_operate(state, key, op, arg, next)
+    False -> unload(state, [OperateProviderMissing(state.id, key)], True)
+  }
+}
+
+fn own_operate(state: ActorState, key, op, arg, next) {
+  case invoke_operation(state, key, op, arg) {
+    Error(reason) -> unload(state, [OperateFailed(state.id, key, reason)], True)
+    Ok(#(table, previous, outcome)) -> {
+      let item = undo.RestoreProviderValue(state.id, key, previous)
+      let state = ActorState(..state, table: table, undo: [item, ..state.undo])
+      run_loading(ActorState(..state, phase: Loading(next, sr.Value(outcome))))
+    }
+  }
+}
+
+fn foreign_operate(state: ActorState, provider, key, op, arg, next) {
+  case provider_handle(state.core, provider) {
+    Error(reason) -> unload(state, [OperateFailed(state.id, key, reason)], True)
+    Ok(Error(_)) -> unload(state, [OperateProviderMissing(state.id, key)], True)
+    Ok(Ok(handle)) -> {
+      case
+        ffi.safe_call(handle, protocol.operate_timeout_ms, fn(reply) {
+          protocol.Operate(reply, key, op, arg)
+        })
+      {
+        Ok(Ok(#(previous, outcome))) -> {
+          let item = undo.RestoreProviderValue(provider, key, previous)
+          let state = ActorState(..state, undo: [item, ..state.undo])
+          run_loading(
+            ActorState(..state, phase: Loading(next, sr.Value(outcome))),
+          )
+        }
+        Ok(Error(reason)) ->
+          unload(state, [OperateFailed(state.id, key, reason)], True)
+        Error(reason) -> {
+          case reason == protocol.timeout_reason {
+            True ->
+              ffi.send(state.core, protocol.ProviderUnresponsive(provider))
+            False -> Nil
+          }
+          unload(state, [OperateFailed(state.id, key, reason)], True)
+        }
+      }
+    }
+  }
+}
+
+fn invoke_operation(state: ActorState, key, op, arg) {
+  invoke_handler(state.table, state.schema.operation, key, op, arg)
+}
+
+fn invoke_handler(
+  table: Dict(Key, Value),
+  operation: Option(OperationHandler),
+  key: Key,
+  op: String,
+  arg: Dynamic,
+) {
+  case operation {
+    None -> Error("operation handler missing")
+    Some(handler) ->
+      case dict.get(table, key) {
+        Error(_) -> Error("binding missing")
+        Ok(current) ->
+          case handler(key, op, arg, Some(current)) {
+            Error(reason) -> Error(reason)
+            Ok(#(new_value, outcome)) ->
+              Ok(#(dict.insert(table, key, new_value), Some(current), outcome))
+          }
+      }
+  }
+}
+
+fn provider_operate(state: ActorState, key, op, arg) {
+  case state.phase {
+    Active ->
+      case invoke_handler(state.table, state.schema.operation, key, op, arg) {
+        Error(reason) -> #(state, Error(reason))
+        Ok(#(table, previous, outcome)) -> #(
+          ActorState(..state, table: table),
+          Ok(#(previous, outcome)),
+        )
+      }
+    _ -> #(state, Error("provider not active"))
+  }
+}
+
+fn restore_binding(state: ActorState, reply, key, previous) {
+  case state.phase {
+    Active -> {
+      ffi.send(reply, Ok(Nil))
+      actor.continue(
+        ActorState(..state, table: restore(state.table, key, previous)),
+      )
+    }
+    Unloading -> {
+      ffi.send(reply, Ok(Nil))
+      actor.continue(
+        ActorState(..state, table: restore(state.table, key, previous)),
+      )
+    }
+    _ -> {
+      ffi.send(reply, Error("provider not available"))
+      actor.continue(state)
+    }
+  }
+}
+
+fn provider_handle(core: ffi.Subject(protocol.CoreMessage), provider) {
+  ffi.safe_call(core, protocol.call_timeout_ms, fn(reply) {
+    protocol.GetProviderHandle(reply, provider)
+  })
+}
+
+fn restore_binding_on_provider(state: ActorState, provider, key, previous) {
+  case provider_handle(state.core, provider) {
+    Error(reason) -> #(state, [
+      UndoFailed(state.id, "provider lookup failed: " <> reason),
+    ])
+    Ok(Error(_)) -> #(state, [UndoProviderMissing(provider, key)])
+    Ok(Ok(handle)) ->
+      case
+        ffi.safe_call(handle, protocol.operate_timeout_ms, fn(reply) {
+          protocol.RestoreBinding(reply, key, previous)
+        })
+      {
+        Ok(Ok(_)) -> #(state, [])
+        Ok(Error(reason)) -> #(state, [UndoFailed(state.id, reason)])
+        Error(reason) -> {
+          case reason == protocol.timeout_reason {
+            True -> #(state, [UndoFailed(state.id, "provider restore timeout")])
+            False -> #(state, [
+              UndoFailed(state.id, "provider down: " <> reason),
+            ])
+          }
         }
       }
   }
@@ -243,7 +408,7 @@ fn apply_undo(state: ActorState, item: undo.Undo) {
           ActorState(..state, table: restore(state.table, key, previous)),
           [],
         )
-        False -> #(state, [UndoFailed(state.id, "foreign provider")])
+        False -> restore_binding_on_provider(state, provider, key, previous)
       }
     undo.RetireChild(_) -> #(state, [UndoFailed(state.id, "child")])
     undo.Custom(run) ->

@@ -141,3 +141,11 @@ pub fn published_provider_tracks_active_provider_test() {
   assert env.is_published_provider(env6, "k", replacement)
   assert !env.is_published_provider(env6, "k", provider)
 }
+
+pub fn lookup_invalidation_only_touches_involved_components_test() {
+  assert !env.lookup_touched(3, 1, Some(2))
+  assert env.lookup_touched(2, 1, Some(2))
+  assert env.lookup_touched(1, 1, Some(2))
+  assert env.lookup_touched(1, 1, None)
+  assert !env.lookup_touched(2, 1, None)
+}

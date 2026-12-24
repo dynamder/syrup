@@ -3,9 +3,9 @@
 import cane/component
 import cane/effect.{type ComponentSchema}
 import cane/types.{
-  type EnvState, type Lifecycle, LifecycleActive, LifecycleInactive,
-  LifecycleLoading, LifecycleUnloading, Stable, UnknownComponent, UnknownParent,
-  Unstable,
+  type ComponentId, type EnvState, type Lifecycle, LifecycleActive,
+  LifecycleInactive, LifecycleLoading, LifecycleUnloading, Stable,
+  UnknownComponent, UnknownParent, Unstable,
 }
 import gleam/dict.{type Dict}
 import gleam/int
@@ -48,7 +48,7 @@ pub type Action {
   StartComponent(component.ComponentHandle, View)
   StopComponent(component.ComponentHandle)
   ContinueUnload(component.ComponentHandle)
-  ShutdownComponent(component.ComponentHandle)
+  ShutdownComponent(ComponentId, component.ComponentHandle)
 }
 
 pub fn new() {
@@ -148,6 +148,23 @@ pub fn enter_unloading(env: Env, id: Int, blocked) {
   Env(..env, providers: dict.filter(env.providers, keep))
 }
 
+pub fn component_crashed(env: Env, id: Int) -> Result(Env, Nil) {
+  case dict.get(env.entries, id) {
+    Error(_) -> Error(Nil)
+    Ok(_) -> {
+      let keep = fn(_, owner) { owner != id }
+      Ok(
+        Env(
+          ..env,
+          state: Unstable,
+          entries: dict.delete(env.entries, id),
+          providers: dict.filter(env.providers, keep),
+        ),
+      )
+    }
+  }
+}
+
 pub fn became_inactive(env: Env, id: Int) {
   change(env, id, fn(e) {
     Entry(
@@ -164,6 +181,14 @@ pub fn target_view(env: Env, id: Int) -> Result(Dict(String, Int), Nil) {
     Error(_) -> Error(Nil)
     Ok(e) -> resolve_view(env, e.schema.deps)
   }
+}
+
+pub fn lookup_touched(
+  crashed: ComponentId,
+  caller: ComponentId,
+  provider: Option(ComponentId),
+) -> Bool {
+  crashed == caller || provider == Some(crashed)
 }
 
 pub fn is_published_provider(env: Env, key: String, provider: Int) -> Bool {
@@ -228,7 +253,7 @@ fn drop_retired(env: Env) {
       True, LifecycleInactive -> {
         let #(next, stops) = acc
         let next = Env(..next, entries: dict.delete(next.entries, id))
-        #(next, [ShutdownComponent(e.handle), ..stops])
+        #(next, [ShutdownComponent(id, e.handle), ..stops])
       }
       _, _ -> acc
     }

@@ -49,6 +49,10 @@ pub type EnvError {
   ProviderConflict(component: ComponentId, key: Key)
   UndoProviderMissing(provider: ComponentId, key: Key)
   UndoFailed(component: ComponentId, reason: String)
+  OperateProviderMissing(component: ComponentId, key: Key)
+  OperateFailed(component: ComponentId, key: Key, reason: String)
+  CoreUnavailable(component: ComponentId, reason: String)
+  ComponentCrashed(component: ComponentId, reason: String)
 }
 
 pub type CoreError {

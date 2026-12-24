@@ -26,7 +26,8 @@ pub fn start() -> Result(Supervised, SupervisorError) {
     Error(e) -> Error(SupervisorStartFailed(e))
     Ok(started) ->
       case ffi.receive(ready, 5000) {
-        Ok(h) -> Ok(Supervised(core: h, pid: ffi.coerce_pid(started.pid)))
+        Ok(core_handle) ->
+          Ok(Supervised(core: core_handle, pid: ffi.coerce_pid(started.pid)))
         Error(_) -> Error(CoreHandleTimeout)
       }
   }

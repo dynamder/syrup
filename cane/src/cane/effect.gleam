@@ -3,7 +3,7 @@
 import cane/step_result.{type StepResult}
 import cane/types.{type Key, type OperationHandler, type Value}
 import gleam/dynamic.{type Dynamic}
-import gleam/option.{type Option, None}
+import gleam/option.{type Option, None, Some}
 
 pub type Custom =
   fn() -> Dynamic
@@ -45,6 +45,13 @@ pub fn schema(
   effect: EffectFactory,
 ) -> ComponentSchema {
   ComponentSchema(name:, deps:, provides:, effect:, operation: None)
+}
+
+pub fn with_operation(
+  schema: ComponentSchema,
+  operation: OperationHandler,
+) -> ComponentSchema {
+  ComponentSchema(..schema, operation: Some(operation))
 }
 
 pub fn step(effect: Effect, last: StepResult) -> #(EffectStep, Effect) {

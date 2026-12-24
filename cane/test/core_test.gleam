@@ -160,7 +160,17 @@ pub fn core_custom_failure_and_unsupported_steps_test() {
   let operate_schema =
     eff.schema("ops", [], [], fn() { support.operate_effect("db") })
   let assert Ok(op_out) = core.insert(handle, None, operate_schema)
-  assert op_out.errors == [types.UnsupportedStep(op_out.value, "operate")]
+  assert op_out.errors == [types.OperateProviderMissing(op_out.value, "db")]
+
+  let instantiate_schema =
+    eff.schema("inst", [], [], fn() {
+      support.once(eff.Instantiate(support.schema_done("child", [], [])))
+    })
+  let assert Ok(inst_out) = core.insert(handle, None, instantiate_schema)
+  assert inst_out.errors
+    == [
+      types.UnsupportedStep(inst_out.value, "instantiate"),
+    ]
 
   let undeclared_schema =
     eff.schema("bad-provide", [], [], fn() {
