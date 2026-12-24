@@ -1,0 +1,56 @@
+import cane/core
+import cane/runtime/actor as rt
+import cane/runtime/ffi
+import cane/supervisor
+import cane/types
+import gleam/dynamic
+import gleam/option.{None, Some}
+import gleam/otp/actor
+import support
+
+type EchoMessage {
+  Add(value: Int, reply: ffi.Subject(Int))
+  Bump(value: Int)
+  Current(reply: ffi.Subject(Int))
+}
+
+fn handle_echo(
+  state: Int,
+  message: EchoMessage,
+) -> actor.Next(Int, EchoMessage) {
+  case message {
+    Add(value, reply) -> {
+      let next = state + value
+      ffi.send(reply, next)
+      actor.continue(next)
+    }
+    Bump(value) -> actor.continue(state + value)
+    Current(reply) -> {
+      ffi.send(reply, state)
+      actor.continue(state)
+    }
+  }
+}
+
+pub fn actor_start_call_and_send_test() {
+  let assert Ok(handle) = rt.start_with_subject(fn(_subject) { 0 }, handle_echo)
+  let assert 5 = ffi.call(handle, 1000, fn(reply) { Add(value: 5, reply:) })
+  ffi.send(handle, Bump(3))
+  let assert 8 = ffi.call(handle, 1000, fn(reply) { Current(reply:) })
+}
+
+pub fn core_supervisor_baseline_test() {
+  let assert Ok(supervised) = supervisor.start()
+  let schema =
+    support.provides_schema("supervised", [], [#("k", dynamic.string("ok"))])
+  let assert Ok(outcome) = core.insert(supervised.core, None, schema)
+  assert outcome.errors == []
+  assert outcome.value == 1
+  let assert Ok(settled) = core.settle(supervised.core)
+  assert settled.errors == []
+  assert settled.value == types.Stable
+  let assert Ok(found) = core.lookup(supervised.core, outcome.value, "k")
+  let assert Some(value) = found.value
+  assert support.decode_string(value) == Ok("ok")
+  supervisor.stop(supervised)
+}

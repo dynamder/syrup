@@ -1,0 +1,206 @@
+import cane/component
+import cane/custom
+import cane/effect as eff
+import cane/protocol
+import cane/runtime/actor as rt
+import cane/runtime/ffi
+import cane/step_result as sr
+import gleam/dict.{type Dict}
+import gleam/dynamic
+import gleam/option.{None, Some}
+import gleam/otp/actor
+import support
+
+type FakeCoreState {
+  FakeCoreState(
+    events: ffi.Subject(protocol.CoreMessage),
+    replies: List(Result(Dict(String, Int), Nil)),
+    fallback: Result(Dict(String, Int), Nil),
+  )
+}
+
+fn handle_fake_core(
+  state: FakeCoreState,
+  message: protocol.CoreMessage,
+) -> actor.Next(FakeCoreState, protocol.CoreMessage) {
+  case message {
+    protocol.FromComponent(event) -> {
+      ffi.send(state.events, protocol.FromComponent(event))
+      actor.continue(state)
+    }
+    protocol.CheckView(reply, _) -> {
+      let #(reply_value, rest) = case state.replies {
+        [next, ..rest] -> #(next, rest)
+        [] -> #(state.fallback, [])
+      }
+      ffi.send(reply, reply_value)
+      actor.continue(FakeCoreState(..state, replies: rest))
+    }
+    _ -> actor.continue(state)
+  }
+}
+
+fn start_fake_core(
+  replies: List(Result(Dict(String, Int), Nil)),
+  fallback: Result(Dict(String, Int), Nil),
+) -> #(ffi.Subject(protocol.CoreMessage), ffi.Subject(protocol.CoreMessage)) {
+  let events = ffi.new_subject()
+  let state = FakeCoreState(events:, replies:, fallback:)
+  let assert Ok(subject) =
+    rt.start_with_subject(fn(_) { state }, handle_fake_core)
+  #(subject, events)
+}
+
+fn done_after_custom() -> eff.Effect {
+  eff.Effect(fn(last) {
+    case last {
+      sr.Custom(_) -> #(eff.Done, support.done())
+      _ -> #(eff.Abort, support.done())
+    }
+  })
+}
+
+pub fn component_owns_table_and_transitions_test() {
+  let #(core, events) = start_fake_core([], Ok(dict.new()))
+  let started = ffi.new_subject()
+  let run = fn() {
+    let gate = ffi.new_subject()
+    ffi.send(started, gate)
+    let _ = ffi.receive(gate, 5000)
+    dynamic.string("released")
+  }
+  let gated =
+    eff.Effect(fn(_) { #(eff.Next(eff.Custom(run)), done_after_custom()) })
+  let effect =
+    eff.Effect(fn(_) {
+      #(eff.Next(eff.Provide("k", dynamic.string("hidden"))), gated)
+    })
+  let schema = eff.schema("owner", [], ["k"], fn() { effect })
+  let assert Ok(handle) = component.start(1, schema, core)
+
+  component.send(handle, protocol.StartLoad(dict.new()))
+  let assert Ok(protocol.FromComponent(protocol.LoadWaiting(1))) =
+    ffi.receive(events, 1000)
+  component.send(handle, protocol.ReadBinding("k"))
+  let assert Ok(protocol.FromComponent(protocol.BindingValue(Some(value)))) =
+    ffi.receive(events, 1000)
+  assert support.decode_string(value) == Ok("hidden")
+  component.send(handle, protocol.ResolveKey("k"))
+  let assert Ok(protocol.FromComponent(protocol.ResolvedKey(None))) =
+    ffi.receive(events, 1000)
+
+  let assert Ok(gate) = ffi.receive(started, 1000)
+  ffi.send(gate, Nil)
+  let assert Ok(protocol.FromComponent(protocol.BecameActive(1, ["k"]))) =
+    ffi.receive(events, 1000)
+  component.send(handle, protocol.ResolveKey("k"))
+  let assert Ok(protocol.FromComponent(protocol.ResolvedKey(Some(1)))) =
+    ffi.receive(events, 1000)
+
+  component.send(handle, protocol.BeginStop)
+  let assert Ok(protocol.FromComponent(protocol.EnteredUnloading(1, [], False))) =
+    ffi.receive(events, 1000)
+  component.send(handle, protocol.ReadBinding("k"))
+  let assert Ok(protocol.FromComponent(protocol.BindingValue(Some(kept)))) =
+    ffi.receive(events, 1000)
+  assert support.decode_string(kept) == Ok("hidden")
+  component.send(handle, protocol.ResolveKey("k"))
+  let assert Ok(protocol.FromComponent(protocol.ResolvedKey(None))) =
+    ffi.receive(events, 1000)
+
+  component.send(handle, protocol.ContinueUnload)
+  let assert Ok(protocol.FromComponent(protocol.BecameInactive(1, []))) =
+    ffi.receive(events, 1000)
+  component.send(handle, protocol.ReadBinding("k"))
+  let assert Ok(protocol.FromComponent(protocol.BindingValue(None))) =
+    ffi.receive(events, 1000)
+}
+
+pub fn component_loading_lands_custom_then_stops_test() {
+  let #(core, events) = start_fake_core([], Ok(dict.new()))
+  let started = ffi.new_subject()
+  let compensation = ffi.new_subject()
+  let run = fn() {
+    let gate = ffi.new_subject()
+    ffi.send(started, gate)
+    let _ = ffi.receive(gate, 5000)
+    custom.register_undo(fn() { ffi.send(compensation, "compensated") })
+    dynamic.string("landed")
+  }
+  let after_custom =
+    eff.Effect(fn(last) {
+      case last {
+        sr.Custom(_) -> #(
+          eff.Next(eff.Provide("second", dynamic.string("no"))),
+          support.done(),
+        )
+        _ -> #(eff.Abort, support.done())
+      }
+    })
+  let custom_step =
+    eff.Effect(fn(_) { #(eff.Next(eff.Custom(run)), after_custom) })
+  let effect =
+    eff.Effect(fn(_) {
+      #(eff.Next(eff.Provide("k", dynamic.string("hidden"))), custom_step)
+    })
+  let schema = eff.schema("diverter", [], ["k", "second"], fn() { effect })
+  let assert Ok(handle) = component.start(2, schema, core)
+
+  component.send(handle, protocol.StartLoad(dict.new()))
+  let assert Ok(protocol.FromComponent(protocol.LoadWaiting(2))) =
+    ffi.receive(events, 1000)
+  component.send(handle, protocol.BeginStop)
+
+  let assert Ok(gate) = ffi.receive(started, 1000)
+  ffi.send(gate, Nil)
+  let assert Ok(protocol.FromComponent(protocol.EnteredUnloading(2, [], False))) =
+    ffi.receive(events, 1000)
+  component.send(handle, protocol.ReadBinding("k"))
+  let assert Ok(protocol.FromComponent(protocol.BindingValue(Some(_)))) =
+    ffi.receive(events, 1000)
+  component.send(handle, protocol.ReadBinding("second"))
+  let assert Ok(protocol.FromComponent(protocol.BindingValue(None))) =
+    ffi.receive(events, 1000)
+
+  component.send(handle, protocol.ContinueUnload)
+  let assert Ok(protocol.FromComponent(protocol.BecameInactive(2, []))) =
+    ffi.receive(events, 1000)
+  assert ffi.receive(compensation, 1000) == Ok("compensated")
+  component.send(handle, protocol.ReadBinding("k"))
+  let assert Ok(protocol.FromComponent(protocol.BindingValue(None))) =
+    ffi.receive(events, 1000)
+}
+
+pub fn loading_boundary_stops_on_view_change_test() {
+  let initial = dict.from_list([#("db", 1)])
+  let changed = dict.from_list([#("db", 2)])
+  let #(core, events) = start_fake_core([Ok(initial), Ok(changed)], Ok(changed))
+  let second =
+    eff.Effect(fn(_) {
+      #(eff.Next(eff.Provide("b", dynamic.string("two"))), support.done())
+    })
+  let first =
+    eff.Effect(fn(_) {
+      #(eff.Next(eff.Provide("a", dynamic.string("one"))), second)
+    })
+  let schema = eff.schema("pipeline", ["db"], ["a", "b"], fn() { first })
+  let assert Ok(handle) = component.start(3, schema, core)
+  component.send(handle, protocol.StartLoad(initial))
+
+  let assert Ok(protocol.FromComponent(protocol.EnteredUnloading(3, [], False))) =
+    ffi.receive(events, 1000)
+  component.send(handle, protocol.ReadBinding("b"))
+  let assert Ok(protocol.FromComponent(protocol.BindingValue(None))) =
+    ffi.receive(events, 1000)
+  component.send(handle, protocol.ReadBinding("a"))
+  let assert Ok(protocol.FromComponent(protocol.BindingValue(Some(_)))) =
+    ffi.receive(events, 1000)
+
+  component.send(handle, protocol.ContinueUnload)
+  let assert Ok(protocol.FromComponent(protocol.BecameInactive(3, []))) =
+    ffi.receive(events, 1000)
+  component.send(handle, protocol.ReadBinding("a"))
+  let assert Ok(protocol.FromComponent(protocol.BindingValue(None))) =
+    ffi.receive(events, 1000)
+  assert ffi.receive(events, 100) == Error(Nil)
+}

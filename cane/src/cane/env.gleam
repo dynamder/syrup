@@ -1,0 +1,346 @@
+//// Pure environment registry, claims, dependency resolution, and scheduling.
+
+import cane/component
+import cane/effect.{type ComponentSchema}
+import cane/types.{
+  type EnvState, type Lifecycle, LifecycleActive, LifecycleInactive,
+  LifecycleLoading, LifecycleUnloading, Stable, UnknownComponent, UnknownParent,
+  Unstable,
+}
+import gleam/dict.{type Dict}
+import gleam/int
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/string
+
+type View =
+  Dict(String, Int)
+
+type Pending {
+  PendingNone
+  PendingLoad
+  PendingStop
+  PendingUnload
+}
+
+type Entry {
+  Entry(
+    handle: component.ComponentHandle,
+    schema: ComponentSchema,
+    life: Lifecycle,
+    retired: Bool,
+    blocked: Option(String),
+    pending: Pending,
+    committed_view: View,
+  )
+}
+
+pub opaque type Env {
+  Env(
+    state: EnvState,
+    entries: Dict(Int, Entry),
+    providers: Dict(String, Int),
+    next_id: Int,
+  )
+}
+
+pub type Action {
+  StartComponent(component.ComponentHandle, View)
+  StopComponent(component.ComponentHandle)
+  ContinueUnload(component.ComponentHandle)
+  ShutdownComponent(component.ComponentHandle)
+}
+
+pub fn new() {
+  Env(state: Stable, entries: dict.new(), providers: dict.new(), next_id: 1)
+}
+
+pub fn state(env: Env) {
+  env.state
+}
+
+pub fn next_id(env: Env) {
+  env.next_id
+}
+
+pub fn validate_parent(env: Env, parent: Option(Int)) {
+  case parent {
+    None -> Ok(Nil)
+    Some(id) ->
+      case dict.has_key(env.entries, id) {
+        True -> Ok(Nil)
+        False -> Error(UnknownParent(id))
+      }
+  }
+}
+
+pub fn add_component(env: Env, schema: ComponentSchema, handle) {
+  let id = env.next_id
+  let e =
+    Entry(
+      handle: handle,
+      schema: schema,
+      life: LifecycleInactive,
+      retired: False,
+      blocked: None,
+      pending: PendingNone,
+      committed_view: dict.new(),
+    )
+  let entries = dict.insert(env.entries, id, e)
+  let env = Env(..env, state: Unstable, entries: entries, next_id: id + 1)
+  #(env, id)
+}
+
+pub fn mark_retired(env: Env, id: Int) {
+  case dict.get(env.entries, id) {
+    Error(_) -> Error(UnknownComponent(id))
+    Ok(e) -> Ok(put(Env(..env, state: Unstable), id, Entry(..e, retired: True)))
+  }
+}
+
+pub fn handle(env: Env, id: Int) {
+  case dict.get(env.entries, id) {
+    Ok(e) -> Ok(e.handle)
+    Error(_) -> Error(UnknownComponent(id))
+  }
+}
+
+pub fn component_ids(env: Env) {
+  dict.keys(env.entries) |> list.sort(int.compare)
+}
+
+pub fn loading_ack(env: Env, id: Int) {
+  change(env, id, fn(e) {
+    case e.pending {
+      PendingLoad -> Entry(..e, pending: PendingNone)
+      _ -> e
+    }
+  })
+}
+
+pub fn activate(env: Env, id: Int, keys) {
+  let add = fn(acc, key) { dict.insert(acc, key, id) }
+  let providers = list.fold(keys, env.providers, add)
+  change(Env(..env, providers: providers), id, fn(e) {
+    let pending = case e.pending {
+      PendingLoad -> PendingNone
+      _ -> e.pending
+    }
+    Entry(..e, life: LifecycleActive, pending: pending)
+  })
+}
+
+pub fn enter_unloading(env: Env, id: Int, blocked) {
+  let env =
+    change(env, id, fn(e) {
+      let mark = case blocked {
+        False -> e.blocked
+        True ->
+          case resolve_view(env, e.schema.deps) {
+            Ok(view) -> Some(fingerprint(view))
+            Error(_) -> e.blocked
+          }
+      }
+      let e = Entry(..e, life: LifecycleUnloading, blocked: mark)
+      Entry(..e, pending: PendingNone)
+    })
+  let keep = fn(_, owner) { owner != id }
+  Env(..env, providers: dict.filter(env.providers, keep))
+}
+
+pub fn became_inactive(env: Env, id: Int) {
+  change(env, id, fn(e) {
+    Entry(
+      ..e,
+      life: LifecycleInactive,
+      pending: PendingNone,
+      committed_view: dict.new(),
+    )
+  })
+}
+
+pub fn target_view(env: Env, id: Int) -> Result(Dict(String, Int), Nil) {
+  case dict.get(env.entries, id) {
+    Error(_) -> Error(Nil)
+    Ok(e) -> resolve_view(env, e.schema.deps)
+  }
+}
+
+pub fn is_published_provider(env: Env, key: String, provider: Int) -> Bool {
+  case dict.get(env.providers, key) {
+    Error(_) -> False
+    Ok(pid) ->
+      pid == provider
+      && case dict.get(env.entries, provider) {
+        Ok(Entry(life: LifecycleActive, ..)) -> True
+        _ -> False
+      }
+  }
+}
+
+pub fn plan(env: Env) {
+  let #(env, stops) = drop_retired(env)
+  let ids = dict.keys(env.entries) |> list.sort(int.compare)
+  let #(env, actions) =
+    list.fold(ids, #(env, []), fn(acc, id) {
+      let #(env, actions) = acc
+      case dict.get(env.entries, id) {
+        Error(_) -> acc
+        Ok(e) ->
+          case decide(env, id, e) {
+            #(env, None) -> #(env, actions)
+            #(env, Some(a)) -> #(env, [a, ..actions])
+          }
+      }
+    })
+  #(env, list.append(stops, list.reverse(actions)))
+}
+
+pub fn is_quiescent(env: Env) {
+  env.entries
+  |> dict.values
+  |> list.all(fn(e) {
+    case e.pending, e.retired, e.life {
+      PendingNone, False, LifecycleActive -> True
+      PendingNone, False, LifecycleInactive -> True
+      _, _, _ -> False
+    }
+  })
+}
+
+pub fn quiesce(env: Env) {
+  Env(..env, state: Stable)
+}
+
+fn fingerprint(view: View) {
+  view
+  |> dict.to_list
+  |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
+  |> list.map(fn(e) { e.0 <> "=" <> int.to_string(e.1) })
+  |> string.join(",")
+}
+
+fn drop_retired(env: Env) {
+  dict.to_list(env.entries)
+  |> list.fold(#(env, []), fn(acc, pair) {
+    let #(id, e) = pair
+    case e.retired, e.life {
+      True, LifecycleInactive -> {
+        let #(next, stops) = acc
+        let next = Env(..next, entries: dict.delete(next.entries, id))
+        #(next, [ShutdownComponent(e.handle), ..stops])
+      }
+      _, _ -> acc
+    }
+  })
+}
+
+fn decide(env: Env, id: Int, e: Entry) {
+  case e.pending, e.life {
+    PendingNone, LifecycleInactive ->
+      case resolve_view(env, e.schema.deps) {
+        Error(_) -> #(env, None)
+        Ok(view) -> start_inactive(env, id, e, view)
+      }
+    PendingNone, LifecycleLoading -> live(env, id, e)
+    PendingNone, LifecycleActive -> live(env, id, e)
+    PendingNone, LifecycleUnloading ->
+      case has_dependents(env, id, e.schema.provides) {
+        True -> #(env, None)
+        False -> {
+          let e = Entry(..e, pending: PendingUnload)
+          #(put(env, id, e), Some(ContinueUnload(e.handle)))
+        }
+      }
+    _, _ -> #(env, None)
+  }
+}
+
+fn start_inactive(env: Env, id: Int, e: Entry, view) {
+  let blocked = e.blocked == Some(fingerprint(view))
+  let free = claims_clear(env, id, e.schema.provides)
+  case blocked || !free {
+    True -> #(env, None)
+    False -> {
+      let e =
+        Entry(
+          ..e,
+          life: LifecycleLoading,
+          blocked: None,
+          pending: PendingLoad,
+          committed_view: view,
+        )
+      #(put(env, id, e), Some(StartComponent(e.handle, view)))
+    }
+  }
+}
+
+fn live(env: Env, id: Int, e: Entry) {
+  let dead =
+    e.retired
+    || case resolve_view(env, e.schema.deps) {
+      Error(_) -> True
+      Ok(view) -> view != e.committed_view
+    }
+  case dead {
+    False -> #(env, None)
+    True -> {
+      let e = Entry(..e, pending: PendingStop)
+      #(put(env, id, e), Some(StopComponent(e.handle)))
+    }
+  }
+}
+
+fn put(env: Env, id: Int, e: Entry) {
+  Env(..env, entries: dict.insert(env.entries, id, e))
+}
+
+fn change(env: Env, id: Int, update: fn(Entry) -> Entry) {
+  case dict.get(env.entries, id) {
+    Error(_) -> env
+    Ok(e) -> put(env, id, update(e))
+  }
+}
+
+fn resolve_view(env: Env, deps: List(String)) {
+  list.try_fold(deps, dict.new(), fn(acc, key) {
+    case dict.get(env.providers, key) {
+      Error(_) -> Error(Nil)
+      Ok(pid) ->
+        case dict.get(env.entries, pid) {
+          Ok(Entry(life: LifecycleActive, ..)) -> Ok(dict.insert(acc, key, pid))
+          _ -> Error(Nil)
+        }
+    }
+  })
+}
+
+fn claims_clear(env: Env, id: Int, provides: List(String)) {
+  env.entries
+  |> dict.to_list
+  |> list.all(fn(pair) {
+    let #(other_id, other) = pair
+    other_id == id
+    || !claiming(other.life)
+    || !shares(other.schema.provides, provides)
+  })
+}
+
+fn claiming(life: Lifecycle) {
+  life == LifecycleLoading || life == LifecycleActive
+}
+
+fn has_dependents(env: Env, id: Int, provides: List(String)) {
+  env.entries
+  |> dict.to_list
+  |> list.any(fn(pair) {
+    let #(other_id, other) = pair
+    other_id != id
+    && other.life != LifecycleInactive
+    && shares(other.schema.deps, provides)
+  })
+}
+
+fn shares(left: List(String), right: List(String)) {
+  list.any(left, fn(key) { list.contains(right, key) })
+}
