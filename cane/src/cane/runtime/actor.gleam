@@ -12,11 +12,6 @@ fn select_monitored(
   on_down: fn(ffi.Pid, ffi.MonitorRef, String) -> message,
 ) -> a
 
-pub fn start_with_subject(init: fn(ffi.Subject(message)) -> state, handler) {
-  start_with_subject_linked(init, handler, option.None)
-  |> result.map(fn(started) { started.data })
-}
-
 /// Links the started actor to `parent` when supplied. Abnormal exits of either
 /// side propagate along the link; graceful `normal` exits do not.
 pub fn start_with_subject_linked(

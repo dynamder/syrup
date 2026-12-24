@@ -42,11 +42,9 @@ pub type OperationHandler =
 pub type EnvError {
   UnknownComponent(component: ComponentId)
   UnknownParent(parent: ComponentId)
-  UnsupportedStep(component: ComponentId, step: String)
   CustomFailed(component: ComponentId, reason: String)
   UndeclaredProvide(component: ComponentId, key: Key)
   DuplicateProvide(component: ComponentId, key: Key)
-  ProviderConflict(component: ComponentId, key: Key)
   UndoProviderMissing(provider: ComponentId, key: Key)
   UndoFailed(component: ComponentId, reason: String)
   OperateProviderMissing(component: ComponentId, key: Key)

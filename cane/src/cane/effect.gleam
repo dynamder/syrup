@@ -69,14 +69,6 @@ pub fn schema_in(
   ComponentSchema(namespace:, name:, deps:, provides:, effect:, operation: None)
 }
 
-/// Places an existing schema in `namespace`; its keys are resolved there.
-pub fn with_namespace(
-  schema: ComponentSchema,
-  namespace: Namespace,
-) -> ComponentSchema {
-  ComponentSchema(..schema, namespace: namespace)
-}
-
 pub fn with_operation(
   schema: ComponentSchema,
   operation: OperationHandler,

@@ -77,7 +77,9 @@ pub fn core_custom_worker_is_async_and_replies_after_stable_test() {
     })
   let done = ffi.new_subject()
   let core_handle = handle
-  let assert Ok(caller) = rt.start_with_subject(fn(_) { Nil }, idle_caller)
+  let assert Ok(caller_started) =
+    rt.start_with_subject_linked(fn(_) { Nil }, idle_caller, None)
+  let caller = caller_started.data
   ffi.send(
     caller,
     Call(fn() {

@@ -77,9 +77,9 @@ fn start_fake_core_with(
 ) -> #(ffi.Subject(protocol.CoreMessage), ffi.Subject(protocol.CoreMessage)) {
   let events = ffi.new_subject()
   let state = FakeCoreState(events:, replies:, fallback:, instantiate:, retire:)
-  let assert Ok(subject) =
-    rt.start_with_subject(fn(_) { state }, handle_fake_core)
-  #(subject, events)
+  let assert Ok(started) =
+    rt.start_with_subject_linked(fn(_) { state }, handle_fake_core, None)
+  #(started.data, events)
 }
 
 fn done_after_custom() -> eff.Effect {
@@ -257,9 +257,9 @@ fn handle_dying_core(
 fn start_dying_core() -> ffi.Subject(protocol.CoreMessage) {
   let events = ffi.new_subject()
   let state = DyingCoreState(events)
-  let assert Ok(subject) =
-    rt.start_with_subject(fn(_) { state }, handle_dying_core)
-  subject
+  let assert Ok(started) =
+    rt.start_with_subject_linked(fn(_) { state }, handle_dying_core, None)
+  started.data
 }
 
 pub fn component_core_query_failures_unload_without_crashing_test() {

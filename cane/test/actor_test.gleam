@@ -33,7 +33,9 @@ fn handle_echo(
 }
 
 pub fn actor_start_call_and_send_test() {
-  let assert Ok(handle) = rt.start_with_subject(fn(_subject) { 0 }, handle_echo)
+  let assert Ok(started) =
+    rt.start_with_subject_linked(fn(_subject) { 0 }, handle_echo, None)
+  let handle = started.data
   let assert 5 = ffi.call(handle, 1000, fn(reply) { Add(value: 5, reply:) })
   ffi.send(handle, Bump(3))
   let assert 8 = ffi.call(handle, 1000, fn(reply) { Current(reply:) })

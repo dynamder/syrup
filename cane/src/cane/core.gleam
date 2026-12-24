@@ -199,10 +199,6 @@ fn handle_message(state: CoreState, message: protocol.CoreMessage) {
       ffi.send(reply, Nil)
       actor.continue(kick_settle(CoreState(..state, env: next)))
     }
-    protocol.Shutdown -> {
-      ffi.stop_supervisor(state.factory_pid, call_timeout_ms)
-      actor.stop()
-    }
     _ ->
       actor.continue(pump(
         CoreState(..state, queue: list.append(state.queue, [message])),

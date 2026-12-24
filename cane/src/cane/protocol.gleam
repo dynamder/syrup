@@ -52,7 +52,6 @@ pub type CoreMessage {
   ComponentDown(monitor: ffi.MonitorRef, reason: String)
   ProviderUnresponsive(provider: ComponentId)
   FromComponent(event: ComponentEvent)
-  Shutdown
 }
 
 pub type ComponentEvent {

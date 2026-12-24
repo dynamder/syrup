@@ -116,8 +116,9 @@ fn caller_handler(
 }
 
 fn start_caller() -> ffi.Subject(CallerMessage) {
-  let assert Ok(caller) = rt.start_with_subject(fn(_) { Nil }, caller_handler)
-  caller
+  let assert Ok(started) =
+    rt.start_with_subject_linked(fn(_) { Nil }, caller_handler, None)
+  started.data
 }
 
 fn blocking_run(gate_report: ffi.Subject(ffi.Subject(Nil))) -> eff.Custom {
