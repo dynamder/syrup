@@ -1516,12 +1516,21 @@ pub fn fuel_exhaustion_does_not_poison_later_events_test() {
       ),
       0,
     )
-  assert has_reject(first_actions)
+  assert first_actions
+    == [
+      protocol.StopComponent(fixtures.id("L")),
+      protocol.Reject(protocol.StepLimitExceeded),
+      protocol.StopComponent(fixtures.id("S")),
+      protocol.Reject(protocol.StepLimitExceeded),
+    ]
   let l_failed = inactive_instance(env_state, fixtures.id("L"))
-  assert case l_failed.data.outcome {
-    Some(_) -> True
-    None -> False
-  }
+  assert l_failed.data.outcome == Some("step limit exceeded")
+  assert dict.is_empty(values.to_raw(l_failed.data.service_table))
+  assert !l_failed.data.retired
+  let s_failed = inactive_instance(env_state, fixtures.id("S"))
+  assert s_failed.data.outcome == Some("step limit exceeded")
+  assert dict.is_empty(values.to_raw(s_failed.data.service_table))
+  assert !s_failed.data.retired
   let #(env_state, next_actions) =
     driver.step(
       env_state,
@@ -1531,10 +1540,15 @@ pub fn fuel_exhaustion_does_not_poison_later_events_test() {
       ),
       20,
     )
-  assert !has_reject(next_actions)
+  assert next_actions
+    == [protocol.ExposeService(fixtures.key("ns/e"), fixtures.id("E"))]
   let e_instance = active_instance(env_state, fixtures.id("E"))
   assert fixtures.read_table(values.to_raw(e_instance.data.service_table))
     == fixtures.read_table(fixtures.table([#("ns/e", "e-value")]))
+  assert inactive_instance(env_state, fixtures.id("L")).data.outcome
+    == Some("step limit exceeded")
+  assert inactive_instance(env_state, fixtures.id("S")).data.outcome
+    == Some("step limit exceeded")
   assert consistency.inconsistencies(env_state) == []
 }
 

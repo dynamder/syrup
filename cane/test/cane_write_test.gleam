@@ -221,3 +221,26 @@ pub fn unbound_instance_write_is_rejected_test() {
     ))
     == fixtures.read_table(fixtures.table([#("ns/d", "d-value")]))
 }
+
+pub fn dependency_add_missing_provider_key_is_rejected_test() {
+  let d = fixtures.key("ns/d")
+  let provider_id = fixtures.id("D")
+  let consumer_id = fixtures.id("C")
+  let provider = fixtures.simple_component([], d, "d-value")
+  let consumer = fixtures.simple_component([d], fixtures.key("ns/c"), "c-value")
+  let #(env_state, _) = insert(env.empty(), "D", provider)
+  let #(env_state, _) = insert(env_state, "C", consumer)
+  let assert Ok(empty_table) = values.verify([d], fixtures.empty_table())
+  let assert Ok(env_state) =
+    env.set_service_table(env_state, provider_id, empty_table)
+  let providers = dict.from_list([#(d, provider_id)])
+  assert operations.write_dependencies(env_state, consumer_id, providers, [
+      values.SetEntry(d, fixtures.entry("d-new")),
+    ])
+    == Error(protocol.UnboundDependency(consumer_id, d))
+  assert fixtures.read_table(query.visible_services(
+      env_state,
+      fixtures.global(),
+    ))
+    == fixtures.read_table(fixtures.table([#("ns/c", "c-value")]))
+}

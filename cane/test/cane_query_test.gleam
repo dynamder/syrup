@@ -1,5 +1,6 @@
-import cane/kernel/env
+import cane/kernel/env.{LoadingEntry}
 import cane/kernel/query
+import cane/kernel/step as kernel_step
 import cane/model/changes
 import cane/model/effect
 import cane/model/identity
@@ -228,4 +229,41 @@ pub fn read_routes_to_requesters_realm_test() {
   assert query.read(env_state, beta_consumer, shared, [])
     == Ok(fixtures.value("beta-value"))
   assert query.is_settled(env_state)
+}
+
+pub fn read_during_loading_routes_via_committed_providers_test() {
+  let d = fixtures.key("ns/d")
+  let consumer_id = fixtures.id("consumer")
+  let provider = fixtures.simple_component([], d, "d-value")
+  let consumer =
+    fixtures.component_with_deltas([d], [fixtures.key("ns/c")], [
+      #(fixtures.table([#("ns/c", "c-value")]), [#(d, fixtures.entry("d-new"))]),
+    ])
+  let env_state =
+    env.empty()
+    |> insert_with_id(fixtures.id("provider"), provider)
+  let #(loading_env, actions) =
+    kernel_step.step(env_state, protocol.Insert(consumer_id, consumer), 30)
+  let assert [protocol.RunEffect(run_id, token, _)] = actions
+  assert run_id == consumer_id
+  assert case env.find(loading_env, consumer_id) {
+    Some(LoadingEntry(_)) -> True
+    _ -> False
+  }
+  assert !query.is_settled(loading_env)
+  assert query.read(loading_env, consumer_id, d, [])
+    == Ok(fixtures.value("d-value"))
+  let #(resumed, resumed_actions) =
+    kernel_step.resume_effect_with(
+      loading_env,
+      consumer_id,
+      token,
+      Ok(dynamic.nil()),
+      kernel_step.Land,
+      30,
+    )
+  assert resumed_actions
+    == [protocol.ExposeService(fixtures.key("ns/c"), consumer_id)]
+  assert query.read(resumed, consumer_id, d, []) == Ok(fixtures.value("d-new"))
+  assert query.is_settled(resumed)
 }
