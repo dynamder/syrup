@@ -24,21 +24,27 @@ Cane is a Gleam component runtime built on a layered lifecycle state machine and
 - `eff.provide` and `eff.decode_outcome` are the typed key helpers.
 - `cane/component_id` defines opaque `ComponentId` and opaque `Generator`. Ids are allocated only by the runtime through `env.allocate_id` / `env.insert_component` (used by `core.insert` and `ComponentRequestedChildInstantiation`); standalone actors and tests use an isolated `component_id.new_generator()` plus `component_id.allocate`. There is no `Int` <-> `ComponentId` conversion. Compare ids with `==`, sort with `component_id.compare`, and use `component_id.format` for display only (never parse it back).
 
+## Writing components
+
+`cane/component_schema` is the user-side declaration layer: it assembles a `ComponentSchema` from `KeySchema` contracts and delegates every field to the kernel `eff.schema` builder. `cane/flow` describes the component body as a lazy `AstNode` passed to `component_schema.start`; a builder without `start` completes immediately with `eff.Done`.
+
+- `flow.Op(op)` emits one `eff.EffectOp`; `flow.Raw(effect)` hands the step over to a handwritten `eff.Effect`.
+- `flow.op(node, op)` and `flow.raw(node, effect)` append the next step after `node` in order, dropping intermediate feedback.
+- `flow.branch(node, decide)` runs `node` and chooses the next `AstNode` from its feedback.
+- `flow.loop(body, stop)` repeats `body` until `stop` returns `True`, handing the last feedback to the continuation.
+- `component_schema.read(respond)` keeps the binding value and returns `respond`'s outcome; `component_schema.write(update)` replaces the binding value.
+
 ### Minimal example
 
 ```gleam
+import cane/component_schema as cs
 import cane/core
 import cane/effect as eff
+import cane/flow
 import cane/key
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/option.{Some}
-
-fn done() -> eff.Effect {
-  eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Done, done())
-  })
-}
 
 fn decode_string(value: Dynamic) -> Result(String, String) {
   case decode.run(value, decode.string) {
@@ -53,13 +59,10 @@ pub fn main() -> Nil {
     key.key_schema(key.default_namespace(), "greeting", ["get"])
 
   let provider =
-    eff.schema("greeter", fn() -> eff.Effect {
-      eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-        #(eff.provide(greeting, "hello"), done())
-      })
-    })
-    |> eff.provides([greeting.name])
-    |> eff.build()
+    cs.new("greeter")
+    |> cs.provides([greeting])
+    |> cs.start(flow.Op(eff.provide(greeting, "hello")))
+    |> cs.build()
 
   let assert Ok(inserted) = core.insert(runtime, None, provider)
   assert inserted.errors == []
@@ -155,6 +158,8 @@ Project layout, in the spirit of the Gleam stdlib (one important type plus its o
 - `cane/provider_index`: distributed routing and claims index — opaque `ProviderIndex(provider)`, `DependencyProviders(provider)`, claims/publication/resolution/withdrawal.
 - `cane/component_id`: opaque component identity — `ComponentId`, opaque `Generator`, `new_generator`, `allocate`, `compare`, `format`; runtime-owned allocation with no integer conversion.
 - `cane/effect`: effect protocol and schema builder — `Effect`, `EffectOp`, `EffectFeedback`, `Undo`, `ComponentSchema`, `SchemaBuilder`, `advance`, `provide`, `decode_outcome`, `register_undo`.
+- `cane/flow`: user-side effect flow — `AstNode` (`Op`, `Raw`, `Branch`, `Loop`), pipe helpers `op`, `raw`, `branch`, `loop`, and `run`.
+- `cane/component_schema`: user-side schema declaration layer — `new`, `in_namespace`, `requires`, `provides`, `operation`, `start`, `build`, `read`, `write`; delegates to `eff.schema`.
 - `cane/env`: environment — component registry, lifecycle, scheduling, runtime-owned `ComponentId` allocation, and `ProviderIndex`.
 - `cane/component`: component actor — lifecycle phase, effect iterator, local `SymbolTable`, undo stack, committed dependency providers.
 - `cane/core`: core orchestrator actor; `cane/protocol`: actor messages and cross-layer results/errors; `cane/supervisor`: fixed runtime supervision; `cane/demo`: human-runnable demo.

@@ -1,26 +1,20 @@
 //// Human-runnable demo of the cane runtime using real OTP processes.
 
 import cane/component_id
+import cane/component_schema as cs
 import cane/core
 import cane/effect as eff
+import cane/flow
 import cane/key.{
   type KeySchema, default_namespace, key_schema, named_namespace,
   namespace_label,
 }
 import cane/runtime/process
-import cane/symbol_table.{
-  type OperationArg, type OperationHandler, type OperationOutcome, type Value,
-}
+import cane/symbol_table.{type Value}
 import gleam/dynamic
 import gleam/dynamic/decode
-import gleam/option.{type Option, None, Some}
+import gleam/option.{None, Some}
 import gleam/result
-
-fn done() -> eff.Effect {
-  eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Done, done())
-  })
-}
 
 fn decode_string(data: dynamic.Dynamic) -> Result(String, String) {
   decode.run(data, decode.string)
@@ -36,36 +30,12 @@ fn bool_text(flag: Bool) -> String {
   }
 }
 
-fn provide_effect(schema: KeySchema, value: a) -> eff.Effect {
-  eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.provide(schema, value), done())
-  })
-}
-
 fn value_provider(schema: KeySchema, value: a) -> eff.ComponentSchema {
-  eff.schema(
-    "provider-" <> namespace_label(schema.namespace) <> "-" <> schema.name,
-    fn() -> eff.Effect { provide_effect(schema, value) },
-  )
-  |> eff.in_namespace(schema.namespace)
-  |> eff.provides([schema.name])
-  |> eff.build()
-}
-
-fn read_handler(
-  report: process.ActorRef(String),
-  tag: String,
-) -> OperationHandler {
-  fn(_arg: OperationArg, current: Option(Value)) -> Result(
-    #(Value, OperationOutcome),
-    String,
-  ) {
-    process.send(report, tag)
-    case current {
-      Some(value) -> Ok(#(value, value))
-      None -> Error("binding missing")
-    }
-  }
+  cs.new("provider-" <> namespace_label(schema.namespace) <> "-" <> schema.name)
+  |> cs.in_namespace(schema.namespace)
+  |> cs.provides([schema])
+  |> cs.start(flow.Op(eff.provide(schema, value)))
+  |> cs.build()
 }
 
 fn read_provider(
@@ -73,51 +43,56 @@ fn read_provider(
   value: String,
   report: process.ActorRef(String),
 ) -> eff.ComponentSchema {
-  eff.schema("service-" <> value, fn() -> eff.Effect {
-    provide_effect(schema, value)
-  })
-  |> eff.in_namespace(schema.namespace)
-  |> eff.provides([schema.name])
-  |> eff.operation(schema.name, "get", read_handler(report, value))
-  |> eff.build()
+  cs.new("service-" <> value)
+  |> cs.in_namespace(schema.namespace)
+  |> cs.provides([schema])
+  |> cs.operation(
+    schema,
+    "get",
+    cs.read(fn(current: Value) {
+      process.send(report, value)
+      Ok(current)
+    }),
+  )
+  |> cs.start(flow.Op(eff.provide(schema, value)))
+  |> cs.build()
 }
 
 fn observer(service: KeySchema, observed: KeySchema) -> eff.ComponentSchema {
-  let after =
-    eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
+  cs.new("observer")
+  |> cs.in_namespace(observed.namespace)
+  |> cs.requires([service])
+  |> cs.provides([observed])
+  |> cs.start(
+    flow.Op(eff.Call(service.name, "get", dynamic.nil()))
+    |> flow.branch(fn(last) {
       case eff.decode_outcome(decode_string, last) {
-        Ok(text) -> #(eff.provide(observed, text), done())
-        Error(_) -> #(eff.Abort, done())
+        Ok(text) -> flow.Op(eff.provide(observed, text))
+        Error(_) -> flow.Op(eff.Abort)
       }
-    })
-  eff.schema("observer", fn() -> eff.Effect {
-    eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-      #(eff.Call(service.name, "get", dynamic.nil()), after)
-    })
-  })
-  |> eff.in_namespace(observed.namespace)
-  |> eff.requires([service.name])
-  |> eff.provides([observed.name])
-  |> eff.build()
+    }),
+  )
+  |> cs.build()
 }
 
 fn instantiate_child(
   child: eff.ComponentSchema,
   report: process.ActorRef(String),
-) -> eff.Effect {
-  let after =
-    eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
+) -> eff.ComponentSchema {
+  cs.new("parent")
+  |> cs.start(
+    flow.Op(eff.Instantiate(child))
+    |> flow.branch(fn(last) {
       case last {
         eff.Component(child_id) -> {
           process.send(report, component_id.format(child_id))
-          #(eff.Done, done())
+          flow.Op(eff.Done)
         }
-        _ -> #(eff.Abort, done())
+        _ -> flow.Op(eff.Abort)
       }
-    })
-  eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Instantiate(child), after)
-  })
+    }),
+  )
+  |> cs.build()
 }
 
 fn insert(
@@ -178,11 +153,7 @@ pub fn main() -> Nil {
   let child_schema =
     read_provider(child_value_key, "child-ok", process.new_ref())
   let child_report = process.new_ref()
-  let parent_schema =
-    eff.schema("parent", fn() -> eff.Effect {
-      instantiate_child(child_schema, child_report)
-    })
-    |> eff.build()
+  let parent_schema = instantiate_child(child_schema, child_report)
   let _ = insert(runtime, parent_schema)
   let child_observer_id =
     insert(runtime, observer(child_value_key, child_observed_key))
@@ -207,18 +178,18 @@ pub fn main() -> Nil {
   let dep_a =
     insert(
       runtime,
-      eff.schema("dep-a", done)
-        |> eff.in_namespace(tenant_a)
-        |> eff.requires(["db"])
-        |> eff.build(),
+      cs.new("dep-a")
+        |> cs.in_namespace(tenant_a)
+        |> cs.requires([contract_a])
+        |> cs.build(),
     )
   let dep_b =
     insert(
       runtime,
-      eff.schema("dep-b", done)
-        |> eff.in_namespace(tenant_b)
-        |> eff.requires(["db"])
-        |> eff.build(),
+      cs.new("dep-b")
+        |> cs.in_namespace(tenant_b)
+        |> cs.requires([contract_b])
+        |> cs.build(),
     )
   let seen_a = lookup_value(decode_string, runtime, dep_a, "db")
   let seen_b = lookup_value(decode_string, runtime, dep_b, "db")
