@@ -8,3 +8,5 @@ build/
 
 # 临时工作目录（spec/verify/论文提取与分析记录，不入库）
 docs/tmp/
+
+docs/reference
