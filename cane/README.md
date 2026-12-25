@@ -21,7 +21,7 @@ Cane is a Gleam component runtime built on a layered lifecycle state machine and
 - `eff.schema(name, effect)` starts a `SchemaBuilder`; pipe through `in_namespace`, `requires`, `provides`, and `operation`, then finish with `build`.
 - `eff.EffectOp` is the flattened effect result with `Provide`, `Call`, `Instantiate`, `RunCustom`, `Done`, and `Abort`. `eff.EffectFeedback` carries `Nothing`, `Value`, `Component`, and `Custom`; `eff.Undo` records `RemoveOwnBinding`, `RestoreProviderValue`, `RetireChild`, and `CustomUndo` on a LIFO stack.
 - `eff.provide` and `eff.decode_outcome` are the typed key helpers.
-- `cane/component_id` defines opaque `ComponentId` and opaque `Generator`. Ids are allocated only by the runtime: `env.allocate_id` / `env.insert_component` (used by `core.insert` and `Instantiate`) or `env.add_component`; standalone actors and tests use an isolated `component_id.new_generator()` plus `component_id.allocate`. There is no `Int` <-> `ComponentId` conversion. Compare ids with `==`, sort with `component_id.compare`, and use `component_id.format` for display or fingerprints only (never parse it back).
+- `cane/component_id` defines opaque `ComponentId` and opaque `Generator`. Ids are allocated only by the runtime: `env.allocate_id` / `env.insert_component` (used by `core.insert` and `ComponentRequestedChildInstantiation`) or `env.add_component`; standalone actors and tests use an isolated `component_id.new_generator()` plus `component_id.allocate`. There is no `Int` <-> `ComponentId` conversion. Compare ids with `==`, sort with `component_id.compare`, and use `component_id.format` for display or fingerprints only (never parse it back).
 
 ### Minimal example
 
@@ -122,7 +122,7 @@ The kernel does not interpret key semantics. An `OperationHandler` (defined in `
 
 - `Custom = fn() -> Dynamic` runs in a separate OTP worker process; its return value comes back as `EffectFeedback::Custom(Dynamic)` and is never treated as a key value. A closure can call `eff.register_undo(fn() -> Nil)` to append compensations to the component undo stack (LIFO); registered compensations are preserved even if the closure raises.
 - Foreign `Call` ops wait up to 1 second (`call_timeout_ms`). A provider DOWN or timeout becomes an explicit error instead of a hung call. On timeout the caller reports the provider unresponsive, the core terminates it through the OTP monitor/DOWN crash path, the provider's local `SymbolTable` (including any late write) is discarded, and dependents unload.
-- Core queries (`CheckView`, provider-handle lookup) use safe calls; a core failure surfaces `CoreUnavailable` and unloads the caller rather than crashing the component actor.
+- Core queries (`ComponentRequestedTargetView`, provider-handle lookup) use safe calls; a core failure surfaces `CoreUnavailable` and unloads the caller rather than crashing the component actor.
 
 ## Demo
 

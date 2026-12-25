@@ -121,7 +121,7 @@ struct ComponentSchema {
 - Environment 拥有所有 Component，只保留 registry、生命周期、调度、运行时拥有的 id 分配器与 `providers: ProviderIndex<ComponentId>`；不存储 binding 值或操作函数。
 - Component 拥有自己的本地 `SymbolTable`（`table`）、`state`、`undo`、`view`。
 - key 的当前值与操作函数只存在 provider Component 的本地 `SymbolTable` 中。
-- 全局符号表不是第二份存储，而是 `ProviderIndex` 的 claims/发布路由与各 Component 本地 `SymbolTable` 的组合：先按调用者 namespace 解析 provider id，再由 provider actor 的 `ReadBinding` 读出本地绑定值：
+- 全局符号表不是第二份存储，而是 `ProviderIndex` 的 claims/发布路由与各 Component 本地 `SymbolTable` 的组合：先按调用者 namespace 解析 provider id，再由 provider actor 的 `CoreRequestedBindingRead` 读出本地绑定值：
 
 ```rust
 fn lookup(env: &Environment, caller: ComponentId, key: Key) -> Option<&Value> {
@@ -330,7 +330,7 @@ impl Effect for InitEffect {
 调度分工：
 
 ```text
-Core actor（Orchestrator）：持有整个 Env 状态机；处理 Insert / Retire / 激活 / 卸载 / 依赖图 / ProviderIndex claims + published / Component DOWN
+Core actor（Orchestrator）：持有整个 Env 状态机；处理 ClientRequestedComponentInsertion / ClientRequestedComponentRetirement / 激活 / 卸载 / 依赖图 / ProviderIndex claims + published / Component DOWN
 Provider Component：持有本地 SymbolTable；Call 直接进 provider mailbox 串行执行 symbol_table.call，不经过 Core actor
 Custom 闭包：交给 OTP Task/worker 进程独立执行，完成后以 Custom 结果消息回喂调用 Component；它不是 key 上的操作
 ```

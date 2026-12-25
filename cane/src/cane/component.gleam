@@ -88,7 +88,7 @@ fn handle_message(
   message: protocol.ComponentMessage,
 ) -> actor.Next(ActorState, protocol.ComponentMessage) {
   case message {
-    protocol.StartLoad(dependency_providers) -> {
+    protocol.CoreRequestedComponentLoad(dependency_providers) -> {
       let effect = state.schema.effect()
       let state = ActorState(..state, stopping: False, undo: [])
       let state =
@@ -99,30 +99,33 @@ fn handle_message(
         )
       actor.continue(run_loading(state))
     }
-    protocol.BeginStop -> actor.continue(request_stop(state))
-    protocol.ContinueUnload -> actor.continue(unload_all(state))
-    protocol.ResolveKey(key) -> {
-      emit(state, protocol.ResolvedKey(provider_for_key(state, key)))
+    protocol.CoreRequestedComponentStop -> actor.continue(request_stop(state))
+    protocol.CoreGrantedUnloadContinuation -> actor.continue(unload_all(state))
+    protocol.CoreRequestedKeyResolution(key) -> {
+      emit(
+        state,
+        protocol.ComponentResolvedDependencyKey(provider_for_key(state, key)),
+      )
       actor.continue(state)
     }
-    protocol.ReadBinding(key) -> {
+    protocol.CoreRequestedBindingRead(key) -> {
       let value = case symbol_table.value(state.bindings, key) {
         Ok(found) -> Some(found)
         Error(_) -> None
       }
-      emit(state, protocol.BindingValue(value))
+      emit(state, protocol.ComponentReturnedBindingValue(value))
       actor.continue(state)
     }
-    protocol.Call(reply, key, op, arg) -> {
+    protocol.ComponentRequestedBindingCall(reply, key, op, arg) -> {
       let #(state, result) = provider_call(state, key, op, arg)
       process.send(reply, result)
       actor.continue(state)
     }
-    protocol.RestoreBinding(reply, key, previous) ->
+    protocol.ComponentRequestedBindingRestore(reply, key, previous) ->
       restore_binding(state, reply, key, previous)
-    protocol.CustomFinished(result) ->
+    protocol.CustomTaskReportedCompletion(result) ->
       actor.continue(custom_done(state, result))
-    protocol.Stop -> actor.stop()
+    protocol.CoreRequestedComponentTermination -> actor.stop()
   }
 }
 
@@ -160,7 +163,7 @@ fn check_dependency_providers(state: ActorState) -> Result(Bool, String) {
       state.core,
       protocol.request_timeout_ms,
       fn(reply: process.ActorRef(Result(DependencyProviders(ComponentId), Nil))) -> protocol.CoreMessage {
-        protocol.CheckView(reply, state.id)
+        protocol.ComponentRequestedTargetView(reply, state.id)
       },
     )
   {
@@ -180,7 +183,7 @@ fn instantiate(
       state.core,
       protocol.request_timeout_ms,
       fn(reply: process.ActorRef(Result(ComponentId, CoreError))) -> protocol.CoreMessage {
-        protocol.Instantiate(reply, state.id, schema)
+        protocol.ComponentRequestedChildInstantiation(reply, state.id, schema)
       },
     )
   {
@@ -297,7 +300,7 @@ fn foreign_call(
           handle,
           protocol.call_timeout_ms,
           fn(reply: process.ActorRef(protocol.CallResult)) -> protocol.ComponentMessage {
-            protocol.Call(reply, key, op, arg)
+            protocol.ComponentRequestedBindingCall(reply, key, op, arg)
           },
         )
       {
@@ -313,7 +316,10 @@ fn foreign_call(
         Error(reason) -> {
           case reason == protocol.timeout_reason {
             True ->
-              process.send(state.core, protocol.ProviderUnresponsive(provider))
+              process.send(
+                state.core,
+                protocol.ComponentReportedProviderUnresponsive(provider),
+              )
             False -> Nil
           }
           unload(state, [CallFailed(state.id, key, reason)], True)
@@ -399,7 +405,7 @@ fn provider_handle(
         Result(process.ActorRef(protocol.ComponentMessage), Nil),
       ),
     ) -> protocol.CoreMessage {
-      protocol.GetProviderHandle(reply, provider)
+      protocol.ComponentRequestedProviderHandle(reply, provider)
     },
   )
 }
@@ -421,7 +427,7 @@ fn restore_binding_on_provider(
           handle,
           protocol.call_timeout_ms,
           fn(reply: process.ActorRef(Result(Nil, String))) -> protocol.ComponentMessage {
-            protocol.RestoreBinding(reply, key, previous)
+            protocol.ComponentRequestedBindingRestore(reply, key, previous)
           },
         )
       {
@@ -447,9 +453,9 @@ fn start_custom(
   let state = ActorState(..state, phase: Loading(next, eff.Nothing))
   let subject = state.subject
   process.spawn_custom(run, fn(result: process.CustomResult) -> Nil {
-    process.send(subject, protocol.CustomFinished(result))
+    process.send(subject, protocol.CustomTaskReportedCompletion(result))
   })
-  emit(state, protocol.LoadWaiting(state.id))
+  emit(state, protocol.ComponentWaitedForCustomResult(state.id))
   state
 }
 
@@ -488,14 +494,17 @@ fn unload(
   blocked: Bool,
 ) -> ActorState {
   let state = ActorState(..state, phase: Unloading)
-  emit(state, protocol.EnteredUnloading(state.id, errors, blocked))
+  emit(
+    state,
+    protocol.ComponentEnteredUnloadingState(state.id, errors, blocked),
+  )
   state
 }
 
 fn activate(state: ActorState) -> ActorState {
   let keys = symbol_table.keys(state.bindings) |> list.sort(string.compare)
   let state = ActorState(..state, phase: Active)
-  emit(state, protocol.BecameActive(state.id, keys))
+  emit(state, protocol.ComponentEnteredActiveState(state.id, keys))
   state
 }
 
@@ -512,7 +521,7 @@ fn unload_all(state: ActorState) -> ActorState {
       let #(state, errors) = drain(state, state.undo, [])
       let state = ActorState(..state, phase: Inactive, undo: [])
       let state = ActorState(..state, dependency_providers: dict.new())
-      emit(state, protocol.BecameInactive(state.id, errors))
+      emit(state, protocol.ComponentEnteredInactiveState(state.id, errors))
       state
     }
     _ -> state
@@ -564,7 +573,7 @@ fn apply_undo(
           state.core,
           protocol.request_timeout_ms,
           fn(reply: process.ActorRef(Nil)) -> protocol.CoreMessage {
-            protocol.RetireSubtree(reply, root)
+            protocol.ComponentRequestedSubtreeRetirement(reply, root)
           },
         )
       {
@@ -592,5 +601,5 @@ fn provider_for_key(state: ActorState, key: Key) -> Option(ComponentId) {
 }
 
 fn emit(state: ActorState, event: protocol.ComponentEvent) -> Nil {
-  process.send(state.core, protocol.FromComponent(event))
+  process.send(state.core, protocol.ComponentReportedEvent(event))
 }

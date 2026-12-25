@@ -51,65 +51,81 @@ pub type CallResult =
   Result(#(Option(Value), Value), String)
 
 pub type CoreMessage {
-  Insert(
+  ClientRequestedComponentInsertion(
     reply: process.ActorRef(Result(Outcome(ComponentId), CoreError)),
     parent: Option(ComponentId),
     schema: ComponentSchema,
   )
-  Retire(
+  ClientRequestedComponentRetirement(
     reply: process.ActorRef(Result(Outcome(Nil), CoreError)),
     id: ComponentId,
   )
-  Instantiate(
+  ComponentRequestedChildInstantiation(
     reply: process.ActorRef(Result(ComponentId, CoreError)),
     parent: ComponentId,
     schema: ComponentSchema,
   )
-  RetireSubtree(reply: process.ActorRef(Nil), root: ComponentId)
-  Lookup(
+  ComponentRequestedSubtreeRetirement(
+    reply: process.ActorRef(Nil),
+    root: ComponentId,
+  )
+  ClientRequestedBindingLookup(
     reply: process.ActorRef(Result(Outcome(Option(Value)), CoreError)),
     caller: ComponentId,
     key: Key,
   )
-  Settle(reply: process.ActorRef(Result(Outcome(EnvState), CoreError)))
-  CheckView(
+  ClientRequestedSettlement(
+    reply: process.ActorRef(Result(Outcome(EnvState), CoreError)),
+  )
+  ComponentRequestedTargetView(
     reply: process.ActorRef(Result(DependencyProviders(ComponentId), Nil)),
     id: ComponentId,
   )
-  GetProviderHandle(
+  ComponentRequestedProviderHandle(
     reply: process.ActorRef(Result(process.ActorRef(ComponentMessage), Nil)),
     provider: ComponentId,
   )
-  ParentOf(
+  ClientRequestedComponentParent(
     reply: process.ActorRef(Result(Option(ComponentId), CoreError)),
     id: ComponentId,
   )
-  ComponentDown(monitor: process.MonitorRef, reason: String)
-  ProviderUnresponsive(provider: ComponentId)
-  FromComponent(event: ComponentEvent)
+  MonitorReportedComponentExit(monitor: process.MonitorRef, reason: String)
+  ComponentReportedProviderUnresponsive(provider: ComponentId)
+  ComponentReportedEvent(event: ComponentEvent)
 }
 
 pub type ComponentEvent {
-  LoadWaiting(id: ComponentId)
-  BecameActive(id: ComponentId, keys: List(Key))
-  EnteredUnloading(id: ComponentId, errors: List(EnvError), blocked: Bool)
-  BecameInactive(id: ComponentId, errors: List(EnvError))
-  ResolvedKey(provider: Option(ComponentId))
-  BindingValue(value: Option(Value))
+  ComponentWaitedForCustomResult(id: ComponentId)
+  ComponentEnteredActiveState(id: ComponentId, keys: List(Key))
+  ComponentEnteredUnloadingState(
+    id: ComponentId,
+    errors: List(EnvError),
+    blocked: Bool,
+  )
+  ComponentEnteredInactiveState(id: ComponentId, errors: List(EnvError))
+  ComponentResolvedDependencyKey(provider: Option(ComponentId))
+  ComponentReturnedBindingValue(value: Option(Value))
 }
 
 pub type ComponentMessage {
-  StartLoad(dependency_providers: DependencyProviders(ComponentId))
-  BeginStop
-  ContinueUnload
-  ResolveKey(key: Key)
-  ReadBinding(key: Key)
-  Call(reply: process.ActorRef(CallResult), key: Key, op: String, arg: Value)
-  RestoreBinding(
+  CoreRequestedComponentLoad(
+    dependency_providers: DependencyProviders(ComponentId),
+  )
+  CoreRequestedComponentStop
+  CoreGrantedUnloadContinuation
+  CoreRequestedKeyResolution(key: Key)
+  CoreRequestedBindingRead(key: Key)
+  ComponentRequestedBindingCall(
+    reply: process.ActorRef(CallResult),
+    key: Key,
+    op: String,
+    arg: Value,
+  )
+  ComponentRequestedBindingRestore(
     reply: process.ActorRef(Result(Nil, String)),
     key: Key,
     previous: Option(Value),
   )
-  CustomFinished(result: process.CustomResult)
-  Stop
+  CustomTaskReportedCompletion(result: process.CustomResult)
+  CoreRequestedComponentTermination
 }

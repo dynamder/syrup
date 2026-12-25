@@ -130,7 +130,7 @@ pub fn insert(
   call(
     core,
     fn(reply: process.ActorRef(Result(Outcome(ComponentId), CoreError))) -> protocol.CoreMessage {
-      protocol.Insert(reply, parent, schema)
+      protocol.ClientRequestedComponentInsertion(reply, parent, schema)
     },
   )
 }
@@ -142,7 +142,7 @@ pub fn retire(
   call(
     core,
     fn(reply: process.ActorRef(Result(Outcome(Nil), CoreError))) -> protocol.CoreMessage {
-      protocol.Retire(reply, id)
+      protocol.ClientRequestedComponentRetirement(reply, id)
     },
   )
 }
@@ -183,7 +183,7 @@ fn parent_of(
   call(
     core,
     fn(reply: process.ActorRef(Result(Option(ComponentId), CoreError))) -> protocol.CoreMessage {
-      protocol.ParentOf(reply, id)
+      protocol.ClientRequestedComponentParent(reply, id)
     },
   )
 }
@@ -196,7 +196,7 @@ pub fn lookup(
   call(
     core,
     fn(reply: process.ActorRef(Result(Outcome(Option(Value)), CoreError))) -> protocol.CoreMessage {
-      protocol.Lookup(reply, caller, key)
+      protocol.ClientRequestedBindingLookup(reply, caller, key)
     },
   )
 }
@@ -205,7 +205,7 @@ pub fn settle(core: CoreHandle) -> Result(Outcome(EnvState), CoreError) {
   call(
     core,
     fn(reply: process.ActorRef(Result(Outcome(EnvState), CoreError))) -> protocol.CoreMessage {
-      protocol.Settle(reply)
+      protocol.ClientRequestedSettlement(reply)
     },
   )
 }
@@ -215,8 +215,9 @@ fn handle_message(
   message: protocol.CoreMessage,
 ) -> actor.Next(CoreState, protocol.CoreMessage) {
   case message {
-    protocol.FromComponent(event) -> actor.continue(event_applied(state, event))
-    protocol.CheckView(reply, id) -> {
+    protocol.ComponentReportedEvent(event) ->
+      actor.continue(event_applied(state, event))
+    protocol.ComponentRequestedTargetView(reply, id) -> {
       // Unresolvable deps are a view change, not a core failure: reply with an
       // empty view so the component unloads gracefully.
       let target = case env.target_view(state.env, id) {
@@ -230,7 +231,7 @@ fn handle_message(
       process.send(reply, target)
       actor.continue(state)
     }
-    protocol.GetProviderHandle(reply, provider) -> {
+    protocol.ComponentRequestedProviderHandle(reply, provider) -> {
       let found = case env.handle(state.env, provider) {
         Ok(handle) -> Ok(handle)
         Error(_) -> Error(Nil)
@@ -238,7 +239,7 @@ fn handle_message(
       process.send(reply, found)
       actor.continue(state)
     }
-    protocol.ParentOf(reply, id) -> {
+    protocol.ClientRequestedComponentParent(reply, id) -> {
       let found = case env.parent_of(state.env, id) {
         Ok(parent) -> Ok(parent)
         Error(e) -> Error(CoreEnvError(e))
@@ -246,13 +247,13 @@ fn handle_message(
       process.send(reply, found)
       actor.continue(state)
     }
-    protocol.ComponentDown(monitor, reason) ->
+    protocol.MonitorReportedComponentExit(monitor, reason) ->
       actor.continue(component_down(state, monitor, reason))
-    protocol.ProviderUnresponsive(provider) ->
+    protocol.ComponentReportedProviderUnresponsive(provider) ->
       actor.continue(provider_unresponsive(state, provider))
-    protocol.Instantiate(reply, parent, schema) ->
+    protocol.ComponentRequestedChildInstantiation(reply, parent, schema) ->
       actor.continue(instantiate_from_component(state, reply, parent, schema))
-    protocol.RetireSubtree(reply, root) -> {
+    protocol.ComponentRequestedSubtreeRetirement(reply, root) -> {
       let next = env.retire_subtree(state.env, root)
       process.send(reply, Nil)
       actor.continue(kick_settle(CoreState(..state, env: next)))
@@ -274,14 +275,15 @@ fn pump(state: CoreState) -> CoreState {
 
 fn start_client(state: CoreState, client: protocol.CoreMessage) -> CoreState {
   case client {
-    protocol.Insert(reply, parent, schema) ->
+    protocol.ClientRequestedComponentInsertion(reply, parent, schema) ->
       start_insert(state, reply, parent, schema)
-    protocol.Retire(reply, id) -> start_retire(state, reply, id)
-    protocol.Settle(reply) -> {
+    protocol.ClientRequestedComponentRetirement(reply, id) ->
+      start_retire(state, reply, id)
+    protocol.ClientRequestedSettlement(reply) -> {
       process.send(reply, Ok(Outcome(value: Stable, errors: state.errors)))
       pump(CoreState(..state, errors: []))
     }
-    protocol.Lookup(reply, caller, key) ->
+    protocol.ClientRequestedBindingLookup(reply, caller, key) ->
       start_lookup(state, reply, caller, key)
     _ -> state
   }
@@ -423,7 +425,7 @@ fn start_lookup(
   case env.handle(state.env, caller) {
     Error(e) -> fail_client(state, reply, CoreEnvError(e))
     Ok(handle) -> {
-      component.send(handle, protocol.ResolveKey(key))
+      component.send(handle, protocol.CoreRequestedKeyResolution(key))
       CoreState(..state, work: AwaitLookupView(reply, key, caller))
     }
   }
@@ -434,22 +436,23 @@ fn event_applied(
   event: protocol.ComponentEvent,
 ) -> CoreState {
   case event {
-    protocol.LoadWaiting(id) ->
+    protocol.ComponentWaitedForCustomResult(id) ->
       schedule(CoreState(..state, env: env.loading_ack(state.env, id)))
-    protocol.BecameActive(id, keys) ->
+    protocol.ComponentEnteredActiveState(id, keys) ->
       schedule(CoreState(..state, env: env.activate(state.env, id, keys)))
-    protocol.EnteredUnloading(id, errors, blocked) -> {
+    protocol.ComponentEnteredUnloadingState(id, errors, blocked) -> {
       let next = env.enter_unloading(state.env, id, blocked)
       let errors = list.append(state.errors, errors)
       schedule(CoreState(..state, env: next, errors: errors))
     }
-    protocol.BecameInactive(id, errors) -> {
+    protocol.ComponentEnteredInactiveState(id, errors) -> {
       let next = env.became_inactive(state.env, id)
       let errors = list.append(state.errors, errors)
       schedule(CoreState(..state, env: next, errors: errors))
     }
-    protocol.ResolvedKey(provider) -> resolved(state, provider)
-    protocol.BindingValue(value) ->
+    protocol.ComponentResolvedDependencyKey(provider) ->
+      resolved(state, provider)
+    protocol.ComponentReturnedBindingValue(value) ->
       case state.work {
         AwaitLookupValue(reply, key, caller, provider) ->
           case published_for(state, caller, key, provider) {
@@ -482,15 +485,15 @@ fn run_actions(state: CoreState, actions: List(env.Action)) -> CoreState {
     fn(state: CoreState, action: env.Action) -> CoreState {
       case action {
         env.StartComponent(h, v) -> {
-          component.send(h, protocol.StartLoad(v))
+          component.send(h, protocol.CoreRequestedComponentLoad(v))
           state
         }
         env.StopComponent(h) -> {
-          component.send(h, protocol.BeginStop)
+          component.send(h, protocol.CoreRequestedComponentStop)
           state
         }
         env.ContinueUnload(h) -> {
-          component.send(h, protocol.ContinueUnload)
+          component.send(h, protocol.CoreGrantedUnloadContinuation)
           state
         }
         env.ShutdownComponent(id, h) -> {
@@ -498,7 +501,7 @@ fn run_actions(state: CoreState, actions: List(env.Action)) -> CoreState {
             Ok(ref) -> process.demonitor(ref)
             Error(_) -> Nil
           }
-          component.send(h, protocol.Stop)
+          component.send(h, protocol.CoreRequestedComponentTermination)
           CoreState(..state, monitors: dict.delete(state.monitors, id))
         }
       }
@@ -536,7 +539,7 @@ fn resolved(state: CoreState, provider: Option(ComponentId)) -> CoreState {
               case env.handle(state.env, pid) {
                 Error(_) -> reply_lookup(state, reply, None)
                 Ok(handle) -> {
-                  component.send(handle, protocol.ReadBinding(key))
+                  component.send(handle, protocol.CoreRequestedBindingRead(key))
                   CoreState(
                     ..state,
                     work: AwaitLookupValue(reply, key, caller, pid),
@@ -580,7 +583,7 @@ fn down_to_message(
   monitor: process.MonitorRef,
   reason: String,
 ) -> protocol.CoreMessage {
-  protocol.ComponentDown(monitor, reason)
+  protocol.MonitorReportedComponentExit(monitor, reason)
 }
 
 fn provider_unresponsive(state: CoreState, provider: ComponentId) -> CoreState {
