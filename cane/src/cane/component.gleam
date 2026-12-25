@@ -1,20 +1,20 @@
-//// Component actor owning lifecycle phase, effect iterator, own bindings,
-//// undo stack, and dependency providers. Core coordinates it through async
-//// messages.
+//// Component actor owning lifecycle phase, effect iterator, local symbol
+//// table, undo stack, and dependency providers. Core coordinates it through
+//// async messages.
 
-import cane/effect.{type ComponentId, type OperationHandler} as eff
+import cane/effect.{type ComponentId} as eff
+import cane/key.{type Key}
 import cane/protocol.{
   type CoreError, type EnvError, CallFailed, CallProviderMissing,
   CoreComponentStartFailed, CoreEnvError, CoreUnavailable, CustomFailed,
   DuplicateProvide, InstantiateFailed, UndeclaredProvide, UndoFailed,
   UndoProviderMissing,
 }
+import cane/provider_index.{type DependencyProviders}
 import cane/runtime/actor as rt
 import cane/runtime/process
-import cane/symbol_table.{
-  type Bindings, type DependencyProviders, type Key, type Value,
-}
-import gleam/dict.{type Dict}
+import cane/symbol_table.{type SymbolTable, type Value}
+import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -38,7 +38,7 @@ type ActorState {
     core: process.ActorRef(protocol.CoreMessage),
     subject: process.ActorRef(protocol.ComponentMessage),
     stopping: Bool,
-    own_bindings: Bindings,
+    bindings: SymbolTable,
     dependency_providers: DependencyProviders(ComponentId),
     undo: List(eff.Undo),
     phase: Phase,
@@ -66,7 +66,7 @@ pub fn start(args: StartArgs) -> actor.StartResult(ComponentHandle) {
       core: core,
       subject: subject,
       stopping: False,
-      own_bindings: dict.new(),
+      bindings: symbol_table.empty(),
       dependency_providers: dict.new(),
       undo: [],
       phase: Inactive,
@@ -105,7 +105,7 @@ fn handle_message(
       actor.continue(state)
     }
     protocol.ReadBinding(key) -> {
-      let value = case dict.get(state.own_bindings, key) {
+      let value = case symbol_table.value(state.bindings, key) {
         Ok(found) -> Some(found)
         Error(_) -> None
       }
@@ -219,21 +219,22 @@ fn provide(
 ) -> ActorState {
   case list.contains(state.schema.provides, key) {
     False -> unload(state, [UndeclaredProvide(state.id, key)], True)
-    True ->
-      case dict.has_key(state.own_bindings, key) {
-        True -> unload(state, [DuplicateProvide(state.id, key)], True)
-        False -> {
+    True -> {
+      let operations = case dict.get(state.schema.operations, key) {
+        Ok(key_operations) -> key_operations
+        Error(_) -> dict.new()
+      }
+      case symbol_table.bind(state.bindings, key, value, operations) {
+        Error(_) -> unload(state, [DuplicateProvide(state.id, key)], True)
+        Ok(bindings) -> {
           let item = eff.RemoveOwnBinding(state.id, key)
-          let state =
-            ActorState(
-              ..state,
-              own_bindings: dict.insert(state.own_bindings, key, value),
-            )
+          let state = ActorState(..state, bindings: bindings)
           let state = ActorState(..state, undo: [item, ..state.undo])
           let state = ActorState(..state, phase: Loading(next, eff.Nothing))
           run_loading(state)
         }
       }
+    }
   }
 }
 
@@ -274,12 +275,12 @@ fn own_call(
   arg: Dynamic,
   next: eff.Effect,
 ) -> ActorState {
-  case invoke_operation(state, key, op, arg) {
+  case symbol_table.call(state.bindings, key, op, arg) {
     Error(reason) -> unload(state, [CallFailed(state.id, key, reason)], True)
     Ok(#(bindings, previous, outcome)) -> {
       let item = eff.RestoreProviderValue(state.id, key, previous)
       let state =
-        ActorState(..state, own_bindings: bindings, undo: [item, ..state.undo])
+        ActorState(..state, bindings: bindings, undo: [item, ..state.undo])
       run_loading(ActorState(..state, phase: Loading(next, eff.Value(outcome))))
     }
   }
@@ -328,45 +329,6 @@ fn foreign_call(
   }
 }
 
-fn invoke_operation(
-  state: ActorState,
-  key: Key,
-  op: String,
-  arg: Dynamic,
-) -> Result(#(Bindings, Option(Value), Value), String) {
-  invoke_handler(state.own_bindings, state.schema.operations, key, op, arg)
-}
-
-fn invoke_handler(
-  bindings: Bindings,
-  operations: Dict(Key, Dict(String, OperationHandler)),
-  key: Key,
-  op: String,
-  arg: Dynamic,
-) -> Result(#(Bindings, Option(Value), Value), String) {
-  case dict.get(operations, key) {
-    Error(_) -> Error("operation handler missing")
-    Ok(key_operations) ->
-      case dict.get(key_operations, op) {
-        Error(_) -> Error("operation handler missing")
-        Ok(handler) ->
-          case dict.get(bindings, key) {
-            Error(_) -> Error("binding missing")
-            Ok(current) ->
-              case handler(arg, Some(current)) {
-                Error(reason) -> Error(reason)
-                Ok(#(new_value, outcome)) ->
-                  Ok(#(
-                    dict.insert(bindings, key, new_value),
-                    Some(current),
-                    outcome,
-                  ))
-              }
-          }
-      }
-  }
-}
-
 fn provider_call(
   state: ActorState,
   key: Key,
@@ -375,18 +337,10 @@ fn provider_call(
 ) -> #(ActorState, protocol.CallResult) {
   case state.phase {
     Active ->
-      case
-        invoke_handler(
-          state.own_bindings,
-          state.schema.operations,
-          key,
-          op,
-          arg,
-        )
-      {
+      case symbol_table.call(state.bindings, key, op, arg) {
         Error(reason) -> #(state, Error(reason))
         Ok(#(bindings, previous, outcome)) -> #(
-          ActorState(..state, own_bindings: bindings),
+          ActorState(..state, bindings: bindings),
           Ok(#(previous, outcome)),
         )
       }
@@ -401,26 +355,28 @@ fn restore_binding(
   previous: Option(Value),
 ) -> actor.Next(ActorState, protocol.ComponentMessage) {
   case state.phase {
-    Active -> {
-      process.send(reply, Ok(Nil))
-      actor.continue(
-        ActorState(
-          ..state,
-          own_bindings: restore(state.own_bindings, key, previous),
-        ),
-      )
-    }
-    Unloading -> {
-      process.send(reply, Ok(Nil))
-      actor.continue(
-        ActorState(
-          ..state,
-          own_bindings: restore(state.own_bindings, key, previous),
-        ),
-      )
-    }
+    Active -> restore_binding_reply(state, reply, key, previous)
+    Unloading -> restore_binding_reply(state, reply, key, previous)
     _ -> {
       process.send(reply, Error("provider not available"))
+      actor.continue(state)
+    }
+  }
+}
+
+fn restore_binding_reply(
+  state: ActorState,
+  reply: process.ActorRef(Result(Nil, String)),
+  key: Key,
+  previous: Option(Value),
+) -> actor.Next(ActorState, protocol.ComponentMessage) {
+  case symbol_table.restore(state.bindings, key, previous) {
+    Ok(bindings) -> {
+      process.send(reply, Ok(Nil))
+      actor.continue(ActorState(..state, bindings: bindings))
+    }
+    Error(reason) -> {
+      process.send(reply, Error(reason))
       actor.continue(state)
     }
   }
@@ -532,7 +488,7 @@ fn unload(
 }
 
 fn activate(state: ActorState) -> ActorState {
-  let keys = dict.keys(state.own_bindings) |> list.sort(string.compare)
+  let keys = symbol_table.keys(state.bindings) |> list.sort(string.compare)
   let state = ActorState(..state, phase: Active)
   emit(state, protocol.BecameActive(state.id, keys))
   state
@@ -582,7 +538,7 @@ fn apply_undo(
         True -> #(
           ActorState(
             ..state,
-            own_bindings: dict.delete(state.own_bindings, key),
+            bindings: symbol_table.unbind(state.bindings, key),
           ),
           [],
         )
@@ -590,13 +546,11 @@ fn apply_undo(
       }
     eff.RestoreProviderValue(provider, key, previous) ->
       case provider == state.id {
-        True -> #(
-          ActorState(
-            ..state,
-            own_bindings: restore(state.own_bindings, key, previous),
-          ),
-          [],
-        )
+        True ->
+          case symbol_table.restore(state.bindings, key, previous) {
+            Ok(bindings) -> #(ActorState(..state, bindings: bindings), [])
+            Error(reason) -> #(state, [UndoFailed(state.id, reason)])
+          }
         False -> restore_binding_on_provider(state, provider, key, previous)
       }
     eff.RetireChild(root) -> {
@@ -618,13 +572,6 @@ fn apply_undo(
         Ok(_) -> #(state, [])
         Error(reason) -> #(state, [UndoFailed(state.id, reason)])
       }
-  }
-}
-
-fn restore(bindings: Bindings, key: Key, previous: Option(Value)) -> Bindings {
-  case previous {
-    Some(value) -> dict.insert(bindings, key, value)
-    None -> dict.delete(bindings, key)
   }
 }
 

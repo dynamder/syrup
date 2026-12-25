@@ -1,122 +1,153 @@
-import cane/effect as eff
-import cane/env
-import cane/runtime/process
-import cane/symbol_table.{
-  type SymbolTable, default_namespace, key_schema, named_namespace,
-  namespace_label, new_table, scope_key_schema,
-}
-import gleam/dict
+import cane/symbol_table.{type OperationHandler, type Value}
+import gleam/dict.{type Dict}
+import gleam/dynamic.{type Dynamic}
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{type Option, None, Some}
 import support
 
-pub fn namespace_validation_and_labels_test() -> Nil {
-  assert namespace_label(default_namespace()) == "default"
-  assert named_namespace("") == Error("namespace name must not be empty")
-  assert named_namespace("   ") == Error("namespace name must not be empty")
-  let assert Ok(tenant) = named_namespace("  tenant  ")
-  assert namespace_label(tenant) == "tenant"
-  let assert Ok(named_default) = named_namespace("default")
-  assert namespace_label(named_default) == "default"
-  assert named_default != default_namespace()
+fn set_handler(
+  arg: Dynamic,
+  _current: Option(Value),
+) -> Result(#(Value, Dynamic), String) {
+  case support.decode_string(arg) {
+    Ok(text) -> Ok(#(dynamic.string(text), dynamic.string("set")))
+    Error(_) -> Error("bad arg")
+  }
 }
 
-pub fn key_schema_validation_and_scoping_test() -> Nil {
-  assert key_schema(default_namespace(), "", [])
-    == Error("key name must not be empty")
-  assert key_schema(default_namespace(), "   ", [])
-    == Error("key name must not be empty")
-  let assert Ok(base) = key_schema(default_namespace(), "limit", ["read"])
-  let assert Ok(metrics) = named_namespace("metrics")
-  let scoped = scope_key_schema(base, metrics)
-  assert namespace_label(scoped.namespace) == "metrics"
-  assert scoped.name == "limit"
-  assert scoped.ops == ["read"]
-  assert namespace_label(base.namespace) == "default"
+fn read_handler(
+  _arg: Dynamic,
+  current: Option(Value),
+) -> Result(#(Value, Dynamic), String) {
+  case current {
+    Some(value) -> Ok(#(value, value))
+    None -> Error("binding missing")
+  }
 }
 
-pub fn symbol_table_claims_publications_and_withdrawal_test() -> Nil {
-  let table: SymbolTable(String) = new_table()
-  let ns = default_namespace()
-  assert symbol_table.claims_available(table, "p1", ns, ["a", "b"])
-  let assert Ok(claimed) = symbol_table.claim(table, "p1", ns, ["a", "b"])
-  assert symbol_table.claims_available(claimed, "p1", ns, ["a"])
-  assert !symbol_table.claims_available(claimed, "p2", ns, ["b"])
-  assert symbol_table.claim(claimed, "p2", ns, ["c", "b"]) == Error("b")
-  let assert Ok(reclaimed) = symbol_table.claim(claimed, "p2", ns, ["c"])
-  assert symbol_table.claims_available(reclaimed, "p2", ns, ["c"])
-  assert !symbol_table.claims_available(reclaimed, "p2", ns, ["a"])
-
-  let published = symbol_table.publish(claimed, "p1", ns, ["a", "b"])
-  assert symbol_table.provider_of(published, ns, "a") == Ok("p1")
-  assert symbol_table.provider_of(published, ns, "missing") == Error(Nil)
-  assert symbol_table.is_published(published, ns, "b", "p1")
-  assert !symbol_table.is_published(published, ns, "b", "p2")
-  assert symbol_table.resolve(published, ns, ["a", "b"])
-    == Ok(dict.from_list([#("a", "p1"), #("b", "p1")]))
-  assert symbol_table.resolve(published, ns, ["a", "missing"]) == Error(Nil)
-
-  let withdrawn = symbol_table.withdraw_provider(published, "p1")
-  assert symbol_table.provider_of(withdrawn, ns, "a") == Error(Nil)
-  assert !symbol_table.is_published(withdrawn, ns, "a", "p1")
-  assert symbol_table.resolve(withdrawn, ns, ["a"]) == Error(Nil)
-  assert symbol_table.claims_available(withdrawn, "p2", ns, ["a", "b"])
-  let assert Ok(last) = symbol_table.claim(withdrawn, "p2", ns, ["a", "b"])
-  assert !symbol_table.claims_available(last, "p1", ns, ["a"])
+fn fail_handler(
+  _arg: Dynamic,
+  _current: Option(Value),
+) -> Result(#(Value, Dynamic), String) {
+  Error("rejected")
 }
 
-pub fn default_and_named_default_namespaces_are_distinct_test() -> Nil {
-  let assert Ok(named_default) = named_namespace("default")
-  let env0 = env.new()
-  let schema_default =
-    eff.schema("d", support.done)
-    |> eff.provides(["k"])
-    |> eff.build()
-  let schema_named =
-    eff.schema("n", support.done)
-    |> eff.in_namespace(named_default)
-    |> eff.provides(["k"])
-    |> eff.build()
-  let #(env1, id_default) =
-    env.add_component(env0, None, schema_default, process.new_ref())
-  let #(env2, id_named) =
-    env.add_component(env1, None, schema_named, process.new_ref())
-  let #(env3, actions) = env.plan(env2)
-  let starts =
-    list.filter(actions, fn(action: env.Action) -> Bool {
-      case action {
-        env.StartComponent(_, _) -> True
-        _ -> False
-      }
-    })
-  assert list.length(starts) == 2
-  let env4 = env.activate(env3, id_default, ["k"])
-  let env5 = env.activate(env4, id_named, ["k"])
-  assert env.is_published_provider_in(
-    env5,
-    default_namespace(),
-    "k",
-    id_default,
-  )
-  assert env.is_published_provider_in(env5, named_default, "k", id_named)
-  assert !env.is_published_provider_in(env5, default_namespace(), "k", id_named)
-  assert !env.is_published_provider_in(env5, named_default, "k", id_default)
+fn operations() -> Dict(String, OperationHandler) {
+  dict.from_list([
+    #("set", set_handler),
+    #("read", read_handler),
+    #("fail", fail_handler),
+  ])
+}
 
-  let dep_default_schema =
-    eff.schema("dep-d", support.done)
-    |> eff.requires(["k"])
-    |> eff.build()
-  let dep_named_schema =
-    eff.schema("dep-n", support.done)
-    |> eff.in_namespace(named_default)
-    |> eff.requires(["k"])
-    |> eff.build()
-  let #(env6, dep_default) =
-    env.add_component(env5, None, dep_default_schema, process.new_ref())
-  let #(env7, dep_named) =
-    env.add_component(env6, None, dep_named_schema, process.new_ref())
-  assert env.target_view(env7, dep_default)
-    == Ok(dict.from_list([#("k", id_default)]))
-  assert env.target_view(env7, dep_named)
-    == Ok(dict.from_list([#("k", id_named)]))
+pub fn bind_get_value_and_duplicate_test() -> Nil {
+  let table = symbol_table.empty()
+  assert symbol_table.get(table, "k") == Error(Nil)
+  assert symbol_table.value(table, "k") == Error(Nil)
+  assert !symbol_table.has_key(table, "k")
+  let assert Ok(bound) =
+    symbol_table.bind(table, "k", dynamic.string("v0"), operations())
+  assert symbol_table.has_key(bound, "k")
+  let assert Ok(binding) = symbol_table.get(bound, "k")
+  assert support.decode_string(binding.value) == Ok("v0")
+  assert dict.has_key(binding.operations, "set")
+  let assert Ok(value) = symbol_table.value(bound, "k")
+  assert support.decode_string(value) == Ok("v0")
+  assert symbol_table.bind(bound, "k", dynamic.string("v1"), dict.new())
+    == Error("binding already exists: k")
+}
+
+pub fn call_updates_binding_and_returns_previous_and_outcome_test() -> Nil {
+  let assert Ok(table) =
+    symbol_table.bind(
+      symbol_table.empty(),
+      "k",
+      dynamic.string("v0"),
+      operations(),
+    )
+  let assert Ok(#(updated, previous, outcome)) =
+    symbol_table.call(table, "k", "set", dynamic.string("v1"))
+  let assert Some(previous_value) = previous
+  assert support.decode_string(previous_value) == Ok("v0")
+  assert support.decode_string(outcome) == Ok("set")
+  let assert Ok(new_value) = symbol_table.value(updated, "k")
+  assert support.decode_string(new_value) == Ok("v1")
+  let assert Ok(original_value) = symbol_table.value(table, "k")
+  assert support.decode_string(original_value) == Ok("v0")
+  let assert Ok(#(read_table, read_previous, read_outcome)) =
+    symbol_table.call(updated, "k", "read", dynamic.nil())
+  let assert Some(read_previous_value) = read_previous
+  assert support.decode_string(read_previous_value) == Ok("v1")
+  assert support.decode_string(read_outcome) == Ok("v1")
+  let assert Ok(read_value) = symbol_table.value(read_table, "k")
+  assert support.decode_string(read_value) == Ok("v1")
+}
+
+pub fn call_errors_are_explicit_test() -> Nil {
+  let table = symbol_table.empty()
+  assert symbol_table.call(table, "missing", "set", dynamic.string("x"))
+    == Error("binding missing")
+  let assert Ok(bound) =
+    symbol_table.bind(table, "k", dynamic.string("v0"), operations())
+  assert symbol_table.call(bound, "k", "unknown", dynamic.string("x"))
+    == Error("operation handler missing")
+  assert symbol_table.call(bound, "k", "fail", dynamic.string("x"))
+    == Error("rejected")
+  let assert Ok(no_ops) =
+    symbol_table.bind(table, "plain", dynamic.string("v0"), dict.new())
+  assert symbol_table.call(no_ops, "plain", "set", dynamic.string("x"))
+    == Error("operation handler missing")
+  let assert Ok(still) = symbol_table.value(bound, "k")
+  assert support.decode_string(still) == Ok("v0")
+}
+
+pub fn unbind_and_keys_test() -> Nil {
+  let assert Ok(table) =
+    symbol_table.bind(
+      symbol_table.empty(),
+      "a",
+      dynamic.string("v"),
+      dict.new(),
+    )
+  let assert Ok(table) =
+    symbol_table.bind(table, "b", dynamic.string("w"), dict.new())
+  let keys = symbol_table.keys(table)
+  assert list.length(keys) == 2
+  assert list.contains(keys, "a")
+  assert list.contains(keys, "b")
+  let reduced = symbol_table.unbind(table, "a")
+  assert !symbol_table.has_key(reduced, "a")
+  assert symbol_table.has_key(reduced, "b")
+  assert symbol_table.keys(reduced) == ["b"]
+  assert symbol_table.unbind(reduced, "missing") == reduced
+}
+
+pub fn restore_preserves_operations_or_removes_binding_test() -> Nil {
+  let assert Ok(table) =
+    symbol_table.bind(
+      symbol_table.empty(),
+      "k",
+      dynamic.string("v0"),
+      operations(),
+    )
+  let assert Ok(#(updated, _, _)) =
+    symbol_table.call(table, "k", "set", dynamic.string("v1"))
+  let assert Ok(restored) =
+    symbol_table.restore(updated, "k", Some(dynamic.string("v0")))
+  let assert Ok(value) = symbol_table.value(restored, "k")
+  assert support.decode_string(value) == Ok("v0")
+  let assert Ok(#(after_restore, previous, outcome)) =
+    symbol_table.call(restored, "k", "set", dynamic.string("v2"))
+  let assert Some(previous_value) = previous
+  assert support.decode_string(previous_value) == Ok("v0")
+  assert support.decode_string(outcome) == Ok("set")
+  let assert Ok(new_value) = symbol_table.value(after_restore, "k")
+  assert support.decode_string(new_value) == Ok("v2")
+  let assert Ok(removed) = symbol_table.restore(after_restore, "k", None)
+  assert !symbol_table.has_key(removed, "k")
+  assert symbol_table.value(removed, "k") == Error(Nil)
+  assert symbol_table.restore(removed, "k", Some(dynamic.string("v")))
+    == Error("binding missing")
+  assert symbol_table.restore(symbol_table.empty(), "k", None)
+    == Error("binding missing")
 }

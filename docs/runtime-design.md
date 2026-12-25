@@ -3,7 +3,7 @@
 系统由两个核心概念组成：**分层状态机** + **分布式符号表**。
 
 - **分层状态机**：Environment 管全局阶段（`EnvState`），每个 Component 管自己的生命周期；Effect 是 Component 加载过程中的内部状态机。
-- **分布式符号表**：key 是符号标识符，Value（`Dynamic`）只存在提供它的 Component.table 中；其他 Component 通过 key 解析 provider，并调用该 key 的操作。
+- **分布式符号表**：符号表是动态语言风格的运行环境，条目为符号标识符 `Key` -> `Binding(value, operations)`。每个 Component actor 拥有自己的本地 `SymbolTable`；全局/分布式符号表由各 Component 的本地环境共同实现。`ProviderIndex` 负责跨组件的路由、claims 与已发布 provider 索引，是调度基础设施，不是符号表本身。
 
 ## 概念对照
 
@@ -11,7 +11,7 @@
 |---|---|---|
 | Fiber | **Component** | 组件实例；运行时对应一个 BEAM process |
 | Component（定义 d,p,e） | **ComponentSchema** | 不可变的组件定义，被多个 Component 共享 |
-| System / 全局状态 | **Environment** | 全局状态：EnvState + Component registry |
+| System / 全局状态 | **Environment** | 全局状态：EnvState + Component registry + ProviderIndex |
 | GlobalPhase | **EnvState** | `Stable` / `Unstable` |
 | Realm | **Namespace** | key 的解析作用域 |
 | HostRequest / Host | **Custom** | 宿主副作用闭包 `fn() -> Dynamic`；返回的 Dynamic 是 Custom 结果，不是 key 的 Value |
@@ -20,19 +20,17 @@
 
 ## 1. 分布式符号表
 
-### 1.1 key 与 Value
+### 1.1 key、Binding 与环境
 
 - key 是符号标识符，标识一个可提供/可依赖的绑定；不是词法变量。
 - 每个 key 有自己的操作集合和语义契约；强类型实现可把 key 建模为接口/trait handle。
+- 符号表条目是 `Binding(value, operations)`：当前绑定值 + 该符号定义的操作函数。这等价于动态类型语言的环境（identifier -> binding）。
 - `Value` 统一使用 Gleam 的 `Dynamic`：
 
 ```gleam
-import gleam/dict.{type Dict}
-import gleam/dynamic.{type Dynamic}
-
-pub type Key = String
-pub type Value = Dynamic
-pub type Bindings = Dict(Key, Value)
+// cane/key: 符号身份与契约
+pub type Key =
+  String
 
 pub opaque type Namespace {
   Default
@@ -46,21 +44,49 @@ pub type ScopedKey {
 pub type KeySchema {
   KeySchema(namespace: Namespace, name: Key, ops: List(String))
 }
+
+// cane/symbol_table: 组件本地环境
+pub type Value =
+  Dynamic
+
+pub type OperationHandler =
+  fn(Dynamic, Option(Value)) -> Result(#(Value, Dynamic), String)
+
+pub type Binding {
+  Binding(value: Value, operations: Dict(String, OperationHandler))
+}
+
+pub opaque type SymbolTable {
+  SymbolTable(bindings: Dict(Key, Binding))
+}
+
+// cane/provider_index: 分布式路由与 claims
+pub type DependencyProviders(provider) =
+  Dict(Key, provider)
+
+pub opaque type ProviderIndex(provider) {
+  ProviderIndex(
+    published: Dict(ScopedKey, provider),
+    claims: Dict(ScopedKey, provider),
+  )
+}
 ```
 
-`cane/symbol_table` 提供上述原语以及通用 `SymbolTable(provider)` 抽象；`effect` 负责 `SchemaBuilder` 与 effect 协议。
+模块职责与 stdlib 风格一致（每模块一个重要类型 + 其操作，独立重要类型才拆伴随模块）：
 
-- `Namespace`：key 的解析作用域。`default_namespace()` 返回 `Default`；`named_namespace(name)` 去除首尾空白并拒绝空名，返回 `Result`。`Default` 与 `Named("default")` 是不同作用域，`namespace_label(ns)` 仅用于显示（两者都显示为 `"default"`），不能作为作用域身份。
-- `KeySchema` 携带 `Namespace`；`key_schema(namespace, name, ops)` 校验并返回 `Result`，拒绝空或全空白的 key；`scope_key_schema(key_schema, namespace)` 生成同 key/ops 的新作用域 schema。
-- `SymbolTable(provider)` 统一管理 claims、已发布 provider 索引和依赖解析，不存储 key 值：`claim` 在 Loading 开始时登记，`publish` 在 Active 时发布，`withdraw_provider` 在 Unloading 或崩溃时同时撤销 claims 与发布；`resolve`、`provider_of`、`is_published` 查询该表。provider 类型参数化以避免与 `effect` 循环依赖。
+- `cane/key`：符号身份与契约。`default_namespace()` 返回内置 `Default` 作用域；`named_namespace(name)` 去除首尾空白并拒绝空名以及保留名 `"default"`，返回 `Result`。`namespace_label(default_namespace())` 仅用于显示 `"default"`，不能作为作用域身份。`key_schema(namespace, name, ops)` 校验并返回 `Result`，拒绝空或全空白的 key；`scope_key_schema(key_schema, namespace)` 生成同 key/ops 的新作用域 schema。
+- `cane/symbol_table`：本地环境 `Key -> Binding(value, operations)`，提供真实环境操作：`empty`、`bind`（拒绝重复 key）、`unbind`、`get`、`value`、`has_key`、`keys`（任意顺序，调用方按需排序）、`restore`、`call`。
+- `cane/provider_index`：按 `ScopedKey` 管理 claims、已发布 provider 索引和依赖解析的通用 `ProviderIndex(provider)`，提供 `new_providers`、`claims_available`、`claim`、`publish`、`withdraw_provider`、`resolve`、`provider_of`、`is_published`；同时定义 view 别名 `DependencyProviders(provider)`。provider 类型参数化以避免与 `effect` 循环依赖。它不存储 binding。
+
+`symbol_table.call(table, key, op, arg)` 在绑定上按 `op` 取 handler 并以 `handler(arg, Some(current_value))` 调用，成功时返回更新后的表、`Some(previous_value)` 与 outcome；缺失绑定、未知操作或 handler 返回 `Error` 都显式暴露为 `Error`。handler panic 不被捕获，仍会崩溃 provider actor，以保留 DOWN 语义。`restore(table, key, previous)` 在 `Some(v)` 时保留 operations 并恢复值，在 `None` 时移除绑定，绑定缺失则显式报错。
 
 ### 1.2 所有权与全局视图
 
 ```rust
 struct Environment {
-    state: EnvState,                      // Stable | Unstable
+    state: EnvState,                            // Stable | Unstable
     components: HashMap<ComponentId, Component>, // registry + 生命周期 + 调度
-    symbols: SymbolTable<ComponentId>,    // claims + 发布索引 + 解析
+    providers: ProviderIndex<ComponentId>,      // claims + 已发布路由索引（非符号表）
 }
 
 enum EnvState { Stable, Unstable }
@@ -69,9 +95,14 @@ struct Component {
     id: ComponentId,
     parent: Option<ComponentId>,
     schema: Rc<ComponentSchema>,
-    table: HashMap<Key, Value>,           // 本 Component 自己 provide 的绑定
+    table: SymbolTable,                         // 本 Component 的本地符号表: Key -> Binding
     retired: bool,
     state: ComponentState,
+}
+
+struct Binding {
+    value: Dynamic,
+    operations: HashMap<String, OperationHandler>,
 }
 
 struct ComponentSchema {
@@ -85,28 +116,28 @@ struct ComponentSchema {
 ```
 
 - `ComponentId` 为 opaque 类型，仅通过 `initial_component_id`、`component_id_from_int`（拒绝 `<= 0`）、`component_id_to_int`、`component_id_successor` 在边界转换；按 id 排序时使用 `component_id_to_int`。
-- `ComponentSchema` 由 `SchemaBuilder` 构建：`eff.schema(name, effect)` 默认 `default_namespace()`、空 deps/provides/operations，再依次 pipe `eff.in_namespace`、`eff.requires`、`eff.provides`、`eff.operation`，最后 `eff.build`；`effect` 为 `fn() -> Effect`。
-- Environment 拥有所有 Component，并只保留 registry、生命周期和调度；provider claims、发布索引与依赖解析交给 `symbols: SymbolTable(ComponentId)`。
-- Component 拥有自己的 `table`、`state`、`undo`、`view`。
-- key 的值只存在 provider Component.table 中。
-- 全局符号表不是第二份存储，而是 `SymbolTable` 中的 claims/发布索引与由此得到的查询结果：
+- `ComponentSchema` 由 `SchemaBuilder` 构建：`eff.schema(name, effect)` 默认 `default_namespace()`、空 deps/provides/operations，再依次 pipe `eff.in_namespace`、`eff.requires`、`eff.provides`、`eff.operation`，最后 `eff.build`；`effect` 为 `fn() -> Effect`，`operations` 为 `Dict(Key, Dict(String, OperationHandler))`。
+- Environment 拥有所有 Component，只保留 registry、生命周期、调度与 `providers: ProviderIndex<ComponentId>`；不存储 binding 值或操作函数。
+- Component 拥有自己的本地 `SymbolTable`（`table`）、`state`、`undo`、`view`。
+- key 的当前值与操作函数只存在 provider Component 的本地 `SymbolTable` 中。
+- 全局符号表不是第二份存储，而是 `ProviderIndex` 的 claims/发布路由与各 Component 本地 `SymbolTable` 的组合：先按调用者 namespace 解析 provider id，再由 provider actor 的 `ReadBinding` 读出本地绑定值：
 
 ```rust
 fn lookup(env: &Environment, caller: ComponentId, key: Key) -> Option<&Value> {
     let namespace = env.components.get(&caller)?.schema.namespace;
-    let provider = provider_of(&env.symbols, namespace, key)?;
-    env.components.get(&provider)?.table.get(&key)
+    let provider = provider_of(&env.providers, namespace, key)?;
+    env.components.get(&provider)?.table.value(key).ok()
 }
 ```
 
 - 一个 key 在任意时刻至多有一个 Active provider。
 - `view: HashMap<Key, ComponentId>` 只缓存 deps → provider id，不复制值。
-- Provide 写自己的 `table`；Call 写 provider 的 `table`。
+- `Provide` 写自己的本地 `SymbolTable`；`Call` 在 provider 的本地 `SymbolTable` 上执行并更新其 binding 值。
 
 ### 1.3 Provide 与 Call
 
-- `Provide`：创建/发布自己的绑定。`key ∈ schema.provides`；写自己的 `table`；逆操作为删除该绑定；无 outcome。
-- `Call`：对已有 key 的 provider 调用操作。写 `provider.table[key]`；逆操作为恢复旧值；返回 outcome。
+- `Provide`：创建/发布自己的绑定。`key ∈ schema.provides`；用 `schema.operations[key]`（或空表）与值构造 `Binding(value, operations)`，通过 `symbol_table.bind` 写入自己的本地 `SymbolTable`，重复绑定显式报错；逆操作为 `RemoveOwnBinding`（`symbol_table.unbind`）；无 outcome。
+- `Call`：对已有 key 的 provider 调用操作。`symbol_table.call` 调用 binding 的 per-op handler，更新 `provider.table[key]` 的 value（保留 operations），返回之前值与 outcome；逆操作为 `RestoreProviderValue(provider, key, previous: Option<Value>)`，通过 `symbol_table.restore` 恢复旧值或移除绑定；undo 不产生 outcome。缺失 provider/binding/op 均显式报错。
 - `Call` 通常操作依赖 key，也可以操作自己已提供的 key。
 
 ### 1.4 何时才需要 key
@@ -179,47 +210,48 @@ Unloading --undo empty--> Inactive
 retired + Inactive -----> 从 Environment.components 删除
 ```
 
-- `Inactive` 不进入全局符号表视图。
-- `Loading` 只写自己的 `table`，绑定对其他 Component 不可见。
-- `Active` 后 `table` 才进入全局视图，依赖它的 Component 才能解析到它。
-- `Unloading` 已不对外提供，保留 `table` 和 `undo`，等待依赖者退出后逆序回滚。
+- `Inactive` 不进入全局符号表视图，也不在 `ProviderIndex` 中发布。
+- `Loading` 只写自己的本地 `SymbolTable`；开始加载时在 `ProviderIndex` 登记 claim。
+- `Active` 后在 `ProviderIndex` 发布，依赖它的 Component 才能解析到它并读取其本地 `SymbolTable`。
+- `Unloading` 已从 `ProviderIndex` 撤销发布与 claim，保留本地 `SymbolTable` 和 `undo`，等待依赖者退出后逆序回滚。
 - `retired` 只是标记；只有 `retired && Inactive` 才从 registry 删除。
 - 加载中 target provider 视图变化时中止当前迭代并进入 `Unloading`。
 
 ### 2.3 第三层：Component 内部的 Effect 状态机
 
-```rust
-trait Effect {
-    fn next(&mut self, last: EffectFeedback) -> EffectOp;
+```gleam
+pub type Effect {
+  Effect(next: fn(EffectFeedback) -> #(EffectOp, Effect))
 }
 
-enum EffectOp {
-    Next(EffectAction),
-    Done,   // -> Active
-    Abort,  // -> Unloading（论文缺失，需扩展）
+pub type EffectOp {
+  Next(action: EffectAction)
+  Done
+  Abort
 }
 
-type Custom = fn() -> Dynamic; // 宿主副作用闭包；返回的 Dynamic 是 Custom 结果，语义上不是 key 的 Value
+type Custom =
+  fn() -> Dynamic
 
-enum EffectAction {
-    Provide { key: Key, value: Value },
-    Call { key: Key, op: String, arg: Value },
-    Instantiate { schema: Rc<ComponentSchema> },
-    RunCustom(Custom),
+pub type EffectAction {
+  Provide(key: Key, value: Value)
+  Call(key: Key, op: String, arg: Dynamic)
+  Instantiate(schema: ComponentSchema)
+  RunCustom(run: Custom)
 }
 
-enum EffectFeedback {
-    Nothing,
-    Value(Value),
-    Component(ComponentId),
-    Custom(Dynamic), // Custom 步骤返回的宿主结果，与 key 的 Value 语义区分
+pub type EffectFeedback {
+  Nothing
+  Value(value: Value)
+  Component(component: ComponentId)
+  Custom(value: Dynamic)
 }
 
-enum Undo {
-    RemoveOwnBinding { component: ComponentId, key: Key },
-    RestoreProviderValue { provider: ComponentId, key: Key },
-    RetireChild { root: ComponentId },
-    CustomUndo(fn() -> Nil),
+pub type Undo {
+  RemoveOwnBinding(component: ComponentId, key: Key)
+  RestoreProviderValue(provider: ComponentId, key: Key, previous: Option(Value))
+  RetireChild(root: ComponentId)
+  CustomUndo(run: fn() -> Nil)
 }
 ```
 
@@ -257,14 +289,14 @@ impl Effect for InitEffect {
 }
 ```
 
-运行时只保存 `Box<dyn Effect>`；分支、循环、重试、失败都在 `next` 的状态机里表达。
+运行时只保存 `Effect` 闭包状态机；分支、循环、重试、失败都在 `next` 的状态机里表达。
 
 ### 2.4 EffectAction 的产出去向
 
 | EffectAction | 修改哪里 | 逆操作去向 | 结果回喂 |
 |---|---|---|---|
-| `Provide` | 当前 Component.table | 当前 Component.undo | `EffectFeedback::Nothing` |
-| `Call` | provider Component.table | 当前 Component.undo | `EffectFeedback::Value(outcome)` |
+| `Provide` | 当前 Component 的本地 `SymbolTable`（`symbol_table.bind`） | 当前 Component.undo（`RemoveOwnBinding`） | `EffectFeedback::Nothing` |
+| `Call` | provider Component 的本地 `SymbolTable`（`symbol_table.call`） | 当前 Component.undo（`RestoreProviderValue(previous)`） | `EffectFeedback::Value(outcome)` |
 | `Instantiate` | Environment.components 插入子 Component（Inactive） | 当前 Component.undo（retire 子树） | `EffectFeedback::Component(child_id)` |
 | `RunCustom(fn() -> Dynamic)` | 交给 OTP Task/worker 进程独立执行闭包；不是 key 上的操作 | 可选写入当前 Component.undo | 返回 Dynamic，作为 `EffectFeedback::Custom(Dynamic)` 回喂 |
 | `Done` | Loading → Active | 保留 undo/view | 迭代结束 |
@@ -284,6 +316,8 @@ impl Effect for InitEffect {
 | ComponentSchema | 不可变模块数据 |
 | Environment / EnvState | core actor（orchestrator）持有的整个 Env 状态机 |
 | ComponentState | actor state |
+| Component 本地 `SymbolTable` | 组件 actor state 中的 `Key -> Binding(value, operations)` 环境 |
+| `ProviderIndex` | core actor 持有的 claims / 发布路由索引 |
 | Component 消息 | actor message enum |
 | 动态 Component 创建 | `factory_supervisor` |
 | 固定结构 | `static_supervisor` |
@@ -293,15 +327,14 @@ impl Effect for InitEffect {
 | 同步 Call | `process.call` |
 | 异步事件 | `process.send` |
 | 定时/超时 | `process.send_after` |
-| provider 注册表 | core actor + ETS 缓存 |
 | Custom 闭包 | OTP Task/worker process 独立执行，Custom 结果消息回喂 |
-| Namespace | 注册表按 Namespace 分区解析 key |
+| Namespace | `ProviderIndex` 与本地解析按 `(Namespace, Key)` 分区 |
 
 调度分工：
 
 ```text
-Core actor（Orchestrator）：持有整个 Env 状态机；处理 Insert / Retire / 激活 / 卸载 / 依赖图 / provider claims / Component DOWN
-Provider Component：Call 直接进 provider mailbox 串行执行，不经过 Core actor
+Core actor（Orchestrator）：持有整个 Env 状态机；处理 Insert / Retire / 激活 / 卸载 / 依赖图 / ProviderIndex claims + published / Component DOWN
+Provider Component：持有本地 SymbolTable；Call 直接进 provider mailbox 串行执行 symbol_table.call，不经过 Core actor
 Custom 闭包：交给 OTP Task/worker 进程独立执行，完成后以 Custom 结果消息回喂调用 Component；它不是 key 上的操作
 ```
 
@@ -314,19 +347,23 @@ BEAM 函数是一等值，可放消息/结构；但跨节点需模块已加载�
 ## 4. 失败与崩溃语义
 
 - `EffectOp::Abort`：加载期主动失败，走 Unloading，回滚已积累 undo。
-- 优雅卸载：先停止对外提供，等待依赖者离开，再逆序执行 undo。
-- 意外崩溃：进程内 undo 丢失；OTP 只能通过 monitor/supervisor 通知 DOWN，不能替进程执行清理。
+- 优雅卸载：先从 `ProviderIndex` 撤销发布与 claim，等待依赖者离开，再逆序执行 undo（操作本地 `SymbolTable`）。
+- 意外崩溃：进程内本地 `SymbolTable` 与 undo 丢失；OTP 只能通过 monitor/supervisor 通知 DOWN，不能替进程执行清理。
 - 外部副作用清理至少满足一条：
   1. 资源由独立 Component/provider 持有，owner 死亡自动释放；
   2. supervised cleanup worker 记录补偿；
   3. 外部系统 TTL/lease/finalizer；
   4. 启动时清理孤儿。
 
-## 5. 实施顺序
+## 5. 模块布局
 
-1. M0：单 actor 跑通：Component actor 状态机、消息协议、`process.call`、supervisor。
-2. M1：生命周期：Inactive/Loading/Active/Unloading、settle、insert/retire、undo 栈。
-3. M2：Effect 协议：Provide/Call/Instantiate/RunCustom、Abort 扩展。
-4. M3：Environment + registry：依赖图、provider 注册、monitor、EnvState。
-5. M4：动态 Component 树：factory_supervisor、父子 link、卸载顺序、崩溃清理。
-6. M5：类型化能力：typed key helpers、opaque Namespace、SymbolTable、SchemaBuilder、替换实现测试。
+按 Gleam stdlib 风格拆分：每个模块围绕一个重要类型及其操作，只有独立重要类型才使用伴随模块。
+
+- `key.gleam`：符号身份与契约 — `Key`、opaque `Namespace`、`ScopedKey`、`KeySchema` 以及校验/作用域辅助函数。
+- `symbol_table.gleam`：组件本地动态语言式环境 — `Value`（`Dynamic`）、`OperationHandler`、`Binding(value, operations)`、opaque `SymbolTable` 及环境操作 `empty/bind/unbind/get/value/has_key/keys/restore/call`。
+- `provider_index.gleam`：分布式路由与 claims 索引 — opaque `ProviderIndex(provider)`、view 别名 `DependencyProviders(provider)`、`new_providers/claims_available/claim/publish/withdraw_provider/resolve/provider_of/is_published`。
+- `effect.gleam`：effect 协议与 schema 构建 — opaque `ComponentId` 及边界辅助、`Effect/EffectOp/EffectAction/EffectFeedback/Undo`、`ComponentSchema`、`SchemaBuilder`、`advance/provide/decode_outcome/register_undo`。
+- `env.gleam`：Environment — `EnvState`、组件 registry、生命周期与调度、`ProviderIndex`。
+- `component.gleam`：组件 actor — 生命周期阶段、effect 迭代、本地 `SymbolTable`、undo 栈、依赖 provider view。
+- `core.gleam`：core orchestrator actor；`protocol.gleam`：actor 消息协议与跨层错误/结果；`supervisor.gleam`：固定运行时监督；`demo.gleam`：可运行演示。
+- `runtime/`：OTP actor 边界、opaque `process` 门面与 Erlang FFI（`runtime/ffi.gleam` 仅由 `runtime/process.gleam` 引用）。

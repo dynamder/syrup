@@ -1,12 +1,13 @@
 //// Human-runnable demo of the cane runtime using real OTP processes.
 
 import cane/core
-import cane/effect.{type OperationHandler} as eff
-import cane/runtime/process
-import cane/symbol_table.{
-  type KeySchema, type Value, default_namespace, key_schema, named_namespace,
+import cane/effect as eff
+import cane/key.{
+  type KeySchema, default_namespace, key_schema, named_namespace,
   namespace_label,
 }
+import cane/runtime/process
+import cane/symbol_table.{type OperationHandler, type Value}
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some}

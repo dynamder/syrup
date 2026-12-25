@@ -1,9 +1,9 @@
 import cane/component
 import cane/effect as eff
 import cane/protocol
+import cane/provider_index.{type DependencyProviders}
 import cane/runtime/actor as rt
 import cane/runtime/process
-import cane/symbol_table.{type DependencyProviders}
 import gleam/dict
 import gleam/dynamic
 import gleam/option.{None, Some}

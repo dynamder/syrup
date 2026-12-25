@@ -1,207 +1,120 @@
-//// Symbol-table primitives and table abstraction: namespaces, keys, key
-//// schemas, and provider claims/publications. Values are never stored here.
+//// Dynamic-language-style environment: symbol identifier -> Binding(value, operations).
 
+import cane/key.{type Key}
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
-import gleam/list
-import gleam/string
-
-pub type Key =
-  String
+import gleam/option.{type Option, None, Some}
 
 pub type Value =
   Dynamic
 
-pub type Bindings =
-  Dict(Key, Value)
+pub type OperationHandler =
+  fn(Dynamic, Option(Value)) -> Result(#(Value, Dynamic), String)
 
-pub type DependencyProviders(provider) =
-  Dict(Key, provider)
-
-/// Key resolution scope. `Default` and `Named("default")` are distinct scopes
-/// even though both display as `"default"`.
-pub opaque type Namespace {
-  Default
-  Named(String)
+pub type Binding {
+  Binding(value: Value, operations: Dict(String, OperationHandler))
 }
 
-pub fn default_namespace() -> Namespace {
-  Default
+pub opaque type SymbolTable {
+  SymbolTable(bindings: Dict(Key, Binding))
 }
 
-pub fn named_namespace(name: String) -> Result(Namespace, String) {
-  case string.trim(name) {
-    "" -> Error("namespace name must not be empty")
-    trimmed -> Ok(Named(trimmed))
+pub fn empty() -> SymbolTable {
+  SymbolTable(bindings: dict.new())
+}
+
+pub fn bind(
+  table: SymbolTable,
+  key: Key,
+  value: Value,
+  operations: Dict(String, OperationHandler),
+) -> Result(SymbolTable, String) {
+  case dict.has_key(table.bindings, key) {
+    True -> Error("binding already exists: " <> key)
+    False ->
+      Ok(
+        SymbolTable(bindings: dict.insert(
+          table.bindings,
+          key,
+          Binding(value:, operations:),
+        )),
+      )
   }
 }
 
-/// Display-only label; never use it as a scope identity.
-pub fn namespace_label(namespace: Namespace) -> String {
-  case namespace {
-    Default -> "default"
-    Named(name) -> name
+pub fn unbind(table: SymbolTable, key: Key) -> SymbolTable {
+  SymbolTable(bindings: dict.delete(table.bindings, key))
+}
+
+pub fn get(table: SymbolTable, key: Key) -> Result(Binding, Nil) {
+  dict.get(table.bindings, key)
+}
+
+pub fn value(table: SymbolTable, key: Key) -> Result(Value, Nil) {
+  case dict.get(table.bindings, key) {
+    Ok(binding) -> Ok(binding.value)
+    Error(_) -> Error(Nil)
   }
 }
 
-pub type ScopedKey {
-  ScopedKey(namespace: Namespace, key: Key)
+pub fn has_key(table: SymbolTable, key: Key) -> Bool {
+  dict.has_key(table.bindings, key)
 }
 
-pub type KeySchema {
-  KeySchema(namespace: Namespace, name: Key, ops: List(String))
+/// Binding keys in arbitrary order; callers sort when order matters.
+pub fn keys(table: SymbolTable) -> List(Key) {
+  dict.keys(table.bindings)
 }
 
-pub fn key_schema(
-  namespace: Namespace,
-  name: Key,
-  ops: List(String),
-) -> Result(KeySchema, String) {
-  case string.trim(name) {
-    "" -> Error("key name must not be empty")
-    key -> Ok(KeySchema(namespace:, name: key, ops:))
+/// `Some(value)` restores a binding's current value while keeping its
+/// operations; `None` removes the binding. Missing bindings are an error.
+pub fn restore(
+  table: SymbolTable,
+  key: Key,
+  previous: Option(Value),
+) -> Result(SymbolTable, String) {
+  case dict.get(table.bindings, key) {
+    Error(_) -> Error("binding missing")
+    Ok(binding) ->
+      case previous {
+        Some(value) ->
+          Ok(
+            SymbolTable(bindings: dict.insert(
+              table.bindings,
+              key,
+              Binding(..binding, value:),
+            )),
+          )
+        None -> Ok(unbind(table, key))
+      }
   }
 }
 
-/// Returns `key_schema` scoped in `namespace` with the same key and ops.
-pub fn scope_key_schema(
-  key_schema: KeySchema,
-  namespace: Namespace,
-) -> KeySchema {
-  KeySchema(..key_schema, namespace:)
-}
-
-/// Tracks provider claims and publications by `(Namespace, Key)`.
-pub opaque type SymbolTable(provider) {
-  SymbolTable(
-    published: Dict(ScopedKey, provider),
-    claims: Dict(ScopedKey, provider),
-  )
-}
-
-pub fn new_table() -> SymbolTable(provider) {
-  SymbolTable(published: dict.new(), claims: dict.new())
-}
-
-fn first_conflict(
-  table: SymbolTable(provider),
-  provider: provider,
-  namespace: Namespace,
-  keys: List(Key),
-) -> Result(Nil, Key) {
-  case keys {
-    [] -> Ok(Nil)
-    [key, ..rest] ->
-      case dict.get(table.claims, ScopedKey(namespace:, key:)) {
-        Ok(owner) ->
-          case owner == provider {
-            True -> first_conflict(table, provider, namespace, rest)
-            False -> Error(key)
+/// Invokes the binding's `op` handler with `arg` and its current value.
+/// Returns the updated table, the previous value, and the outcome.
+pub fn call(
+  table: SymbolTable,
+  key: Key,
+  op: String,
+  arg: Dynamic,
+) -> Result(#(SymbolTable, Option(Value), Dynamic), String) {
+  case dict.get(table.bindings, key) {
+    Error(_) -> Error("binding missing")
+    Ok(binding) ->
+      case dict.get(binding.operations, op) {
+        Error(_) -> Error("operation handler missing")
+        Ok(handler) ->
+          case handler(arg, Some(binding.value)) {
+            Error(reason) -> Error(reason)
+            Ok(#(new_value, outcome)) -> {
+              let updated = Binding(..binding, value: new_value)
+              Ok(#(
+                SymbolTable(bindings: dict.insert(table.bindings, key, updated)),
+                Some(binding.value),
+                outcome,
+              ))
+            }
           }
-        Error(_) -> first_conflict(table, provider, namespace, rest)
       }
-  }
-}
-
-pub fn claims_available(
-  table: SymbolTable(provider),
-  provider: provider,
-  namespace: Namespace,
-  keys: List(Key),
-) -> Bool {
-  case first_conflict(table, provider, namespace, keys) {
-    Ok(_) -> True
-    Error(_) -> False
-  }
-}
-
-/// Claims all `keys` for `provider`; returns the first conflicting key.
-pub fn claim(
-  table: SymbolTable(provider),
-  provider: provider,
-  namespace: Namespace,
-  keys: List(Key),
-) -> Result(SymbolTable(provider), Key) {
-  case first_conflict(table, provider, namespace, keys) {
-    Error(conflict) -> Error(conflict)
-    Ok(_) -> {
-      let claims =
-        list.fold(
-          keys,
-          table.claims,
-          fn(acc: Dict(ScopedKey, provider), key: Key) -> Dict(
-            ScopedKey,
-            provider,
-          ) {
-            dict.insert(acc, ScopedKey(namespace:, key:), provider)
-          },
-        )
-      Ok(SymbolTable(..table, claims: claims))
-    }
-  }
-}
-
-pub fn publish(
-  table: SymbolTable(provider),
-  provider: provider,
-  namespace: Namespace,
-  keys: List(Key),
-) -> SymbolTable(provider) {
-  let published =
-    list.fold(
-      keys,
-      table.published,
-      fn(acc: Dict(ScopedKey, provider), key: Key) -> Dict(ScopedKey, provider) {
-        dict.insert(acc, ScopedKey(namespace:, key:), provider)
-      },
-    )
-  SymbolTable(..table, published: published)
-}
-
-pub fn withdraw_provider(
-  table: SymbolTable(provider),
-  provider: provider,
-) -> SymbolTable(provider) {
-  let keep = fn(_key: ScopedKey, owner: provider) -> Bool { owner != provider }
-  SymbolTable(
-    published: dict.filter(table.published, keep),
-    claims: dict.filter(table.claims, keep),
-  )
-}
-
-pub fn resolve(
-  table: SymbolTable(provider),
-  namespace: Namespace,
-  deps: List(Key),
-) -> Result(Dict(Key, provider), Nil) {
-  list.try_fold(
-    deps,
-    dict.new(),
-    fn(acc: Dict(Key, provider), key: Key) -> Result(Dict(Key, provider), Nil) {
-      case dict.get(table.published, ScopedKey(namespace:, key:)) {
-        Error(_) -> Error(Nil)
-        Ok(provider) -> Ok(dict.insert(acc, key, provider))
-      }
-    },
-  )
-}
-
-pub fn provider_of(
-  table: SymbolTable(provider),
-  namespace: Namespace,
-  key: Key,
-) -> Result(provider, Nil) {
-  dict.get(table.published, ScopedKey(namespace:, key:))
-}
-
-pub fn is_published(
-  table: SymbolTable(provider),
-  namespace: Namespace,
-  key: Key,
-  provider: provider,
-) -> Bool {
-  case dict.get(table.published, ScopedKey(namespace:, key:)) {
-    Ok(owner) -> owner == provider
-    Error(_) -> False
   }
 }

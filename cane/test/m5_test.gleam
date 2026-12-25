@@ -1,12 +1,13 @@
 import cane/core
 import cane/effect as eff
 import cane/env
+import cane/key.{
+  type Key, type KeySchema, type Namespace, default_namespace, key_schema,
+  named_namespace, namespace_label,
+}
 import cane/protocol
 import cane/runtime/process
-import cane/symbol_table.{
-  type Key, type KeySchema, type Namespace, type Value, default_namespace,
-  key_schema, named_namespace, namespace_label,
-}
+import cane/symbol_table.{type OperationHandler, type Value}
 import gleam/dict
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -68,7 +69,7 @@ fn lookup_text(
 fn read_handler(
   report: process.ActorRef(String),
   tag: String,
-) -> eff.OperationHandler {
+) -> OperationHandler {
   fn(_arg: dynamic.Dynamic, current: Option(Value)) -> Result(
     #(Value, Value),
     String,

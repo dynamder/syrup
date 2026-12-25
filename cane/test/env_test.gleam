@@ -2,11 +2,12 @@ import cane/core
 import cane/effect.{
   type ComponentId, component_id_from_int, component_id_successor,
   initial_component_id,
-}
+} as eff
 import cane/env
+import cane/key.{default_namespace, named_namespace}
 import cane/protocol
+import cane/provider_index.{type DependencyProviders}
 import cane/runtime/process
-import cane/symbol_table.{type DependencyProviders, default_namespace}
 import gleam/dict
 import gleam/dynamic
 import gleam/list
@@ -306,4 +307,10 @@ pub fn became_inactive_retires_remaining_descendants_test() -> Nil {
       _ -> False
     }
   })
+}
+
+pub fn named_namespace_default_is_reserved_test() -> Nil {
+  assert named_namespace("default") == Error("namespace cannot named default")
+  assert named_namespace("  default  ")
+    == Error("namespace cannot named default")
 }

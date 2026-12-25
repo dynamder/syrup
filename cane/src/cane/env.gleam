@@ -5,13 +5,14 @@ import cane/effect.{
   type ComponentId, type ComponentSchema, component_id_successor,
   component_id_to_int, initial_component_id,
 }
+import cane/key.{type Key, type Namespace}
 import cane/protocol.{
   type EnvError, type EnvState, InstantiateFailed, Stable, UnknownComponent,
   UnknownParent, Unstable,
 }
-import cane/symbol_table.{
-  type DependencyProviders, type Key, type Namespace, type SymbolTable, claim,
-  is_published, new_table, publish, resolve, withdraw_provider,
+import cane/provider_index.{
+  type DependencyProviders, type ProviderIndex, claim, is_published,
+  new_providers, publish, resolve, withdraw_provider,
 }
 import gleam/dict.{type Dict}
 import gleam/int
@@ -48,14 +49,15 @@ type Entry {
 }
 
 /// `entries` is the component registry by id, including keyless and multi-key
-/// components in every lifecycle state. `symbols` owns provider claims,
-/// publications, and dependency resolution; binding values live in provider
-/// actors rather than here. Env keeps the registry, lifecycle, and scheduling.
+/// components in every lifecycle state. `providers` is the ProviderIndex for
+/// claims, publications, and dependency routing; binding values and operations
+/// live in each component's local SymbolTable. Env keeps the registry,
+/// lifecycle, and scheduling.
 pub opaque type Env {
   Env(
     state: EnvState,
     entries: Dict(ComponentId, Entry),
-    symbols: SymbolTable(ComponentId),
+    providers: ProviderIndex(ComponentId),
     next_id: ComponentId,
   )
 }
@@ -71,7 +73,7 @@ pub fn new() -> Env {
   Env(
     state: Stable,
     entries: dict.new(),
-    symbols: new_table(),
+    providers: new_providers(),
     next_id: initial_component_id(),
   )
 }
@@ -230,8 +232,8 @@ pub fn activate(env: Env, id: ComponentId, keys: List(Key)) -> Env {
   case dict.get(env.entries, id) {
     Error(_) -> env
     Ok(e) -> {
-      let symbols = publish(env.symbols, id, e.schema.namespace, keys)
-      change(Env(..env, symbols: symbols), id, fn(e: Entry) -> Entry {
+      let providers = publish(env.providers, id, e.schema.namespace, keys)
+      change(Env(..env, providers: providers), id, fn(e: Entry) -> Entry {
         let pending = case e.pending {
           PendingLoad -> PendingNone
           _ -> e.pending
@@ -256,7 +258,7 @@ pub fn enter_unloading(env: Env, id: ComponentId, blocked: Bool) -> Env {
       let e = Entry(..e, life: LifecycleUnloading, blocked: mark)
       Entry(..e, pending: PendingNone)
     })
-  Env(..env, symbols: withdraw_provider(env.symbols, id))
+  Env(..env, providers: withdraw_provider(env.providers, id))
 }
 
 pub fn component_crashed(env: Env, id: ComponentId) -> Result(Env, Nil) {
@@ -268,7 +270,7 @@ pub fn component_crashed(env: Env, id: ComponentId) -> Result(Env, Nil) {
           ..env,
           state: Unstable,
           entries: dict.delete(env.entries, id),
-          symbols: withdraw_provider(env.symbols, id),
+          providers: withdraw_provider(env.providers, id),
         )
       Ok(retire_subtree(env, id))
     }
@@ -312,7 +314,7 @@ pub fn is_published_provider_in(
   key: Key,
   provider: ComponentId,
 ) -> Bool {
-  is_published(env.symbols, namespace, key, provider)
+  is_published(env.providers, namespace, key, provider)
   && case dict.get(env.entries, provider) {
     Ok(Entry(life: LifecycleActive, retired: False, ..)) -> True
     _ -> False
@@ -437,9 +439,9 @@ fn start_inactive(
   case blocked {
     True -> #(env, None)
     False ->
-      case claim(env.symbols, id, e.schema.namespace, e.schema.provides) {
+      case claim(env.providers, id, e.schema.namespace, e.schema.provides) {
         Error(_) -> #(env, None)
-        Ok(symbols) -> {
+        Ok(providers) -> {
           let e =
             Entry(
               ..e,
@@ -449,7 +451,7 @@ fn start_inactive(
               committed_view: view,
             )
           #(
-            put(Env(..env, symbols: symbols), id, e),
+            put(Env(..env, providers: providers), id, e),
             Some(StartComponent(e.handle, view)),
           )
         }
@@ -489,7 +491,7 @@ fn resolve_view(
   namespace: Namespace,
   deps: List(Key),
 ) -> Result(DependencyProviders(ComponentId), Nil) {
-  case resolve(env.symbols, namespace, deps) {
+  case resolve(env.providers, namespace, deps) {
     Error(_) -> Error(Nil)
     Ok(providers) ->
       list.try_fold(

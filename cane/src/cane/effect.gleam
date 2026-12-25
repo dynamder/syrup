@@ -1,9 +1,8 @@
 //// Effect protocol, feedback, undo, schemas, and typed key helpers.
 
+import cane/key.{type Key, type KeySchema, type Namespace, default_namespace}
 import cane/runtime/process
-import cane/symbol_table.{
-  type Key, type KeySchema, type Namespace, type Value, default_namespace,
-}
+import cane/symbol_table.{type OperationHandler, type Value}
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/option.{type Option}
@@ -77,9 +76,6 @@ pub type ComponentSchema {
     operations: Dict(Key, Dict(String, OperationHandler)),
   )
 }
-
-pub type OperationHandler =
-  fn(Dynamic, Option(Value)) -> Result(#(Value, Dynamic), String)
 
 /// Fluent builder for `ComponentSchema`. Defaults to the default namespace
 /// with no deps, provides, or operations.

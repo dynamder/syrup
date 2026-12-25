@@ -1,8 +1,8 @@
 import cane/component
 import cane/effect as eff
+import cane/key.{type Key}
 import cane/protocol
 import cane/runtime/process
-import cane/symbol_table.{type Key}
 import gleam/dynamic.{type Dynamic, nil}
 import gleam/dynamic/decode
 import gleam/list
