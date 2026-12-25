@@ -77,7 +77,7 @@ pub type CoreMessage {
   ClientRequestedSettlement(
     reply: process.ActorRef(Result(Outcome(EnvState), CoreError)),
   )
-  ComponentRequestedTargetView(
+  ComponentRequestedCurrentDependencyProviders(
     reply: process.ActorRef(Result(DependencyProviders(ComponentId), Nil)),
     id: ComponentId,
   )

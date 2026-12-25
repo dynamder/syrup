@@ -43,7 +43,7 @@ type SettleKind {
 type Work {
   Idle
   Settling(SettleKind)
-  AwaitLookupView(process.ActorRef(LookupReply), Key, ComponentId)
+  AwaitLookupProvider(process.ActorRef(LookupReply), Key, ComponentId)
   AwaitLookupValue(process.ActorRef(LookupReply), Key, ComponentId, ComponentId)
 }
 
@@ -217,18 +217,21 @@ fn handle_message(
   case message {
     protocol.ComponentReportedEvent(event) ->
       actor.continue(event_applied(state, event))
-    protocol.ComponentRequestedTargetView(reply, id) -> {
-      // Unresolvable deps are a view change, not a core failure: reply with an
-      // empty view so the component unloads gracefully.
-      let target = case env.target_view(state.env, id) {
-        Ok(view) -> Ok(view)
+    protocol.ComponentRequestedCurrentDependencyProviders(reply, id) -> {
+      // Unresolvable deps are a dependency-provider change, not a core
+      // failure: reply with an empty provider map so the component unloads
+      // gracefully.
+      let current_providers = case
+        env.current_dependency_providers(state.env, id)
+      {
+        Ok(dependency_providers) -> Ok(dependency_providers)
         Error(_) ->
           case env.handle(state.env, id) {
             Ok(_) -> Ok(dict.new())
             Error(_) -> Error(Nil)
           }
       }
-      process.send(reply, target)
+      process.send(reply, current_providers)
       actor.continue(state)
     }
     protocol.ComponentRequestedProviderHandle(reply, provider) -> {
@@ -426,7 +429,7 @@ fn start_lookup(
     Error(e) -> fail_client(state, reply, CoreEnvError(e))
     Ok(handle) -> {
       component.send(handle, protocol.CoreRequestedKeyResolution(key))
-      CoreState(..state, work: AwaitLookupView(reply, key, caller))
+      CoreState(..state, work: AwaitLookupProvider(reply, key, caller))
     }
   }
 }
@@ -484,8 +487,11 @@ fn run_actions(state: CoreState, actions: List(env.Action)) -> CoreState {
     state,
     fn(state: CoreState, action: env.Action) -> CoreState {
       case action {
-        env.StartComponent(h, v) -> {
-          component.send(h, protocol.CoreRequestedComponentLoad(v))
+        env.StartComponent(h, dependency_providers) -> {
+          component.send(
+            h,
+            protocol.CoreRequestedComponentLoad(dependency_providers),
+          )
           state
         }
         env.StopComponent(h) -> {
@@ -529,7 +535,7 @@ fn reply_value(
 
 fn resolved(state: CoreState, provider: Option(ComponentId)) -> CoreState {
   case state.work {
-    AwaitLookupView(reply, key, caller) ->
+    AwaitLookupProvider(reply, key, caller) ->
       case provider {
         None -> reply_lookup(state, reply, None)
         Some(pid) ->
@@ -615,7 +621,7 @@ fn component_down(
           let errors = list.append(state.errors, [ComponentCrashed(id, reason)])
           let state = CoreState(..state, env: next_env, errors: errors)
           let state = case state.work {
-            AwaitLookupView(reply, _, caller) ->
+            AwaitLookupProvider(reply, _, caller) ->
               case env.lookup_touched(id, caller, None) {
                 True -> invalidate_lookup(state, reply, errors)
                 False -> state

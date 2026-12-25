@@ -61,7 +61,7 @@ pub fn retired_inactive_is_removed_test() -> Nil {
   assert error == protocol.CoreEnvError(protocol.UnknownComponent(id))
 }
 
-pub fn provider_view_change_stops_loading_and_active_test() -> Nil {
+pub fn dependency_provider_change_stops_loading_and_active_test() -> Nil {
   let env0 = env.new()
   let provider_handle = process.new_ref()
   let loading_handle = process.new_ref()
@@ -107,8 +107,9 @@ pub fn provider_view_change_stops_loading_and_active_test() -> Nil {
     )
   let env12 = env.activate(env11, replacement, ["k"])
 
-  let assert Ok(replacement_view) = env.target_view(env12, loading_dep)
-  assert replacement_view == dict.from_list([#("k", replacement)])
+  let assert Ok(replacement_providers) =
+    env.current_dependency_providers(env12, loading_dep)
+  assert replacement_providers == dict.from_list([#("k", replacement)])
   let #(_, actions) = env.plan(env12)
   let stops =
     list.filter(actions, fn(action: env.Action) -> Bool {
@@ -197,7 +198,7 @@ pub fn retired_active_provider_is_not_published_test() -> Result(
       support.schema_done("dependent", ["k"], []),
       dependent_handle,
     )
-  let assert Error(Nil) = env.target_view(env5, dependent)
+  let assert Error(Nil) = env.current_dependency_providers(env5, dependent)
 }
 
 pub fn instantiate_parent_requires_serving_state_test() -> Nil {

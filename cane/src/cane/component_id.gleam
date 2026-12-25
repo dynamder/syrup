@@ -2,7 +2,7 @@
 ////
 //// `ComponentId` values can only be minted by a `Generator`; there is no
 //// integer conversion. Use `compare` for deterministic ordering and
-//// `format` for display or fingerprints only.
+//// `format` for display only.
 
 import gleam/int
 import gleam/order.{type Order}
@@ -32,7 +32,7 @@ pub fn compare(left: ComponentId, right: ComponentId) -> Order {
   int.compare(left_value, right_value)
 }
 
-/// Human-readable label for display and fingerprints; never parse it back.
+/// Human-readable label for display only; never parse it back.
 pub fn format(id: ComponentId) -> String {
   let ComponentId(value) = id
   "component-" <> int.to_string(value)

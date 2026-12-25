@@ -2,7 +2,7 @@
 
 import cane/component
 import cane/component_id.{
-  type ComponentId, type Generator, allocate, compare, format, new_generator,
+  type ComponentId, type Generator, allocate, compare, new_generator,
 }
 import cane/effect.{type ComponentSchema}
 import cane/key.{type Key, type Namespace}
@@ -17,8 +17,6 @@ import cane/provider_index.{
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/order
-import gleam/string
 
 pub type Lifecycle {
   LifecycleInactive
@@ -41,9 +39,9 @@ type Entry {
     schema: ComponentSchema,
     life: Lifecycle,
     retired: Bool,
-    blocked: Option(String),
+    blocked_dependency_providers: Option(DependencyProviders(ComponentId)),
     pending: Pending,
-    committed_view: DependencyProviders(ComponentId),
+    committed_dependency_providers: DependencyProviders(ComponentId),
   )
 }
 
@@ -103,9 +101,9 @@ pub fn insert_component(
       schema: schema,
       life: LifecycleInactive,
       retired: False,
-      blocked: None,
+      blocked_dependency_providers: None,
       pending: PendingNone,
-      committed_view: dict.new(),
+      committed_dependency_providers: dict.new(),
     )
   Env(..env, state: Unstable, entries: dict.insert(env.entries, id, e))
 }
@@ -173,23 +171,23 @@ pub fn mark_retired(env: Env, id: ComponentId) -> Result(Env, EnvError) {
 }
 
 pub fn retire_subtree(env: Env, root: ComponentId) -> Env {
-  let targets =
+  let retired_ids =
     dict.to_list(env.entries)
     |> list.filter(fn(pair: #(ComponentId, Entry)) -> Bool {
       reaches(env, pair.0, root)
     })
     |> list.map(fn(pair: #(ComponentId, Entry)) -> ComponentId { pair.0 })
-  mark_retired_ids(env, targets)
+  mark_retired_ids(env, retired_ids)
 }
 
 fn retire_descendants(env: Env, root: ComponentId) -> Env {
-  let targets =
+  let retired_ids =
     dict.to_list(env.entries)
     |> list.filter(fn(pair: #(ComponentId, Entry)) -> Bool {
       pair.0 != root && reaches(env, pair.0, root)
     })
     |> list.map(fn(pair: #(ComponentId, Entry)) -> ComponentId { pair.0 })
-  mark_retired_ids(env, targets)
+  mark_retired_ids(env, retired_ids)
 }
 
 fn mark_retired_ids(env: Env, ids: List(ComponentId)) -> Env {
@@ -250,18 +248,21 @@ pub fn activate(env: Env, id: ComponentId, keys: List(Key)) -> Env {
   }
 }
 
-pub fn enter_unloading(env: Env, id: ComponentId, blocked: Bool) -> Env {
+pub fn enter_unloading(env: Env, id: ComponentId, block_retry: Bool) -> Env {
   let env =
     change(env, id, fn(e: Entry) -> Entry {
-      let mark = case blocked {
-        False -> e.blocked
+      let mark = case block_retry {
+        False -> e.blocked_dependency_providers
         True ->
-          case resolve_view(env, e.schema.namespace, e.schema.deps) {
-            Ok(view) -> Some(fingerprint(view))
-            Error(_) -> e.blocked
+          case
+            resolve_dependency_providers(env, e.schema.namespace, e.schema.deps)
+          {
+            Ok(dependency_providers) -> Some(dependency_providers)
+            Error(_) -> e.blocked_dependency_providers
           }
       }
-      let e = Entry(..e, life: LifecycleUnloading, blocked: mark)
+      let e =
+        Entry(..e, life: LifecycleUnloading, blocked_dependency_providers: mark)
       Entry(..e, pending: PendingNone)
     })
   Env(..env, providers: withdraw_provider(env.providers, id))
@@ -290,19 +291,20 @@ pub fn became_inactive(env: Env, id: ComponentId) -> Env {
       ..e,
       life: LifecycleInactive,
       pending: PendingNone,
-      committed_view: dict.new(),
+      committed_dependency_providers: dict.new(),
     )
   })
   |> retire_descendants(id)
 }
 
-pub fn target_view(
+pub fn current_dependency_providers(
   env: Env,
   id: ComponentId,
 ) -> Result(DependencyProviders(ComponentId), Nil) {
   case dict.get(env.entries, id) {
     Error(_) -> Error(Nil)
-    Ok(e) -> resolve_view(env, e.schema.namespace, e.schema.deps)
+    Ok(e) ->
+      resolve_dependency_providers(env, e.schema.namespace, e.schema.deps)
   }
 }
 
@@ -375,18 +377,6 @@ pub fn quiesce(env: Env) -> Env {
   Env(..env, state: Stable)
 }
 
-fn fingerprint(view: DependencyProviders(ComponentId)) -> String {
-  view
-  |> dict.to_list
-  |> list.sort(
-    fn(a: #(Key, ComponentId), b: #(Key, ComponentId)) -> order.Order {
-      string.compare(a.0, b.0)
-    },
-  )
-  |> list.map(fn(e: #(Key, ComponentId)) -> String { e.0 <> "=" <> format(e.1) })
-  |> string.join(",")
-}
-
 fn drop_retired(env: Env) -> #(Env, List(Action)) {
   dict.to_list(env.entries)
   |> list.fold(
@@ -411,9 +401,12 @@ fn drop_retired(env: Env) -> #(Env, List(Action)) {
 fn decide(env: Env, id: ComponentId, e: Entry) -> #(Env, Option(Action)) {
   case e.pending, e.life {
     PendingNone, LifecycleInactive ->
-      case resolve_view(env, e.schema.namespace, e.schema.deps) {
+      case
+        resolve_dependency_providers(env, e.schema.namespace, e.schema.deps)
+      {
         Error(_) -> #(env, None)
-        Ok(view) -> start_inactive(env, id, e, view)
+        Ok(dependency_providers) ->
+          start_inactive(env, id, e, dependency_providers)
       }
     PendingNone, LifecycleLoading -> live(env, id, e)
     PendingNone, LifecycleActive -> live(env, id, e)
@@ -433,9 +426,9 @@ fn start_inactive(
   env: Env,
   id: ComponentId,
   e: Entry,
-  view: DependencyProviders(ComponentId),
+  dependency_providers: DependencyProviders(ComponentId),
 ) -> #(Env, Option(Action)) {
-  let blocked = e.blocked == Some(fingerprint(view))
+  let blocked = e.blocked_dependency_providers == Some(dependency_providers)
   case blocked {
     True -> #(env, None)
     False ->
@@ -446,13 +439,13 @@ fn start_inactive(
             Entry(
               ..e,
               life: LifecycleLoading,
-              blocked: None,
+              blocked_dependency_providers: None,
               pending: PendingLoad,
-              committed_view: view,
+              committed_dependency_providers: dependency_providers,
             )
           #(
             put(Env(..env, providers: providers), id, e),
-            Some(StartComponent(e.handle, view)),
+            Some(StartComponent(e.handle, dependency_providers)),
           )
         }
       }
@@ -462,9 +455,12 @@ fn start_inactive(
 fn live(env: Env, id: ComponentId, e: Entry) -> #(Env, Option(Action)) {
   let dead =
     e.retired
-    || case resolve_view(env, e.schema.namespace, e.schema.deps) {
+    || case
+      resolve_dependency_providers(env, e.schema.namespace, e.schema.deps)
+    {
       Error(_) -> True
-      Ok(view) -> view != e.committed_view
+      Ok(dependency_providers) ->
+        dependency_providers != e.committed_dependency_providers
     }
   case dead {
     False -> #(env, None)
@@ -486,7 +482,7 @@ fn change(env: Env, id: ComponentId, update: fn(Entry) -> Entry) -> Env {
   }
 }
 
-fn resolve_view(
+fn resolve_dependency_providers(
   env: Env,
   namespace: Namespace,
   deps: List(Key),

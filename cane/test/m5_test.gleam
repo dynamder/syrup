@@ -228,8 +228,9 @@ pub fn namespace_env_partition_test() -> Nil {
   let dep_handle = process.new_ref()
   let dep_schema = dependent_schema(tenant_b, ["k"])
   let #(env6, dep_id) = env.add_component(env5, None, dep_schema, dep_handle)
-  let assert Ok(view) = env.target_view(env6, dep_id)
-  assert view == dict.from_list([#("k", id_b)])
+  let assert Ok(dependency_providers) =
+    env.current_dependency_providers(env6, dep_id)
+  assert dependency_providers == dict.from_list([#("k", id_b)])
 }
 
 pub fn namespace_isolation_core_test() -> Nil {

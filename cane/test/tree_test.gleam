@@ -711,7 +711,7 @@ pub fn inserted_child_under_parent_removed_on_parent_retire_test() -> Nil {
   assert cleaned.errors == []
 }
 
-pub fn parent_view_change_unload_retires_attached_descendants_test() -> Nil {
+pub fn parent_dependency_provider_change_unload_retires_attached_descendants_test() -> Nil {
   let assert Ok(handle) = core.start()
   let dep = support.provides_schema("dep", [], [#("dep", dynamic.string("d"))])
   let assert Ok(dep_out) = core.insert(handle, None, dep)

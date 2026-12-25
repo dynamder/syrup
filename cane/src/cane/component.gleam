@@ -40,7 +40,7 @@ type ActorState {
     subject: process.ActorRef(protocol.ComponentMessage),
     stopping: Bool,
     bindings: SymbolTable,
-    dependency_providers: DependencyProviders(ComponentId),
+    committed_dependency_providers: DependencyProviders(ComponentId),
     undo: List(eff.Undo),
     phase: Phase,
   )
@@ -68,7 +68,7 @@ pub fn start(args: StartArgs) -> actor.StartResult(ComponentHandle) {
       subject: subject,
       stopping: False,
       bindings: symbol_table.empty(),
-      dependency_providers: dict.new(),
+      committed_dependency_providers: dict.new(),
       undo: [],
       phase: Inactive,
     )
@@ -94,7 +94,7 @@ fn handle_message(
       let state =
         ActorState(
           ..state,
-          dependency_providers: dependency_providers,
+          committed_dependency_providers: dependency_providers,
           phase: Loading(effect, eff.Nothing),
         )
       actor.continue(run_loading(state))
@@ -163,12 +163,13 @@ fn check_dependency_providers(state: ActorState) -> Result(Bool, String) {
       state.core,
       protocol.request_timeout_ms,
       fn(reply: process.ActorRef(Result(DependencyProviders(ComponentId), Nil))) -> protocol.CoreMessage {
-        protocol.ComponentRequestedTargetView(reply, state.id)
+        protocol.ComponentRequestedCurrentDependencyProviders(reply, state.id)
       },
     )
   {
-    Ok(Ok(target)) -> Ok(target == state.dependency_providers)
-    Ok(Error(_)) -> Error("view unavailable")
+    Ok(Ok(current_providers)) ->
+      Ok(current_providers == state.committed_dependency_providers)
+    Ok(Error(_)) -> Error("dependency providers unavailable")
     Error(reason) -> Error(reason)
   }
 }
@@ -242,7 +243,7 @@ fn handle_call(
   arg: Dynamic,
   next: eff.Effect,
 ) -> ActorState {
-  case dict.get(state.dependency_providers, key) {
+  case dict.get(state.committed_dependency_providers, key) {
     Ok(provider) ->
       case provider != state.id {
         True -> foreign_call(state, provider, key, op, arg, next)
@@ -520,7 +521,8 @@ fn unload_all(state: ActorState) -> ActorState {
     Unloading -> {
       let #(state, errors) = drain(state, state.undo, [])
       let state = ActorState(..state, phase: Inactive, undo: [])
-      let state = ActorState(..state, dependency_providers: dict.new())
+      let state =
+        ActorState(..state, committed_dependency_providers: dict.new())
       emit(state, protocol.ComponentEnteredInactiveState(state.id, errors))
       state
     }
@@ -590,7 +592,7 @@ fn apply_undo(
 }
 
 fn provider_for_key(state: ActorState, key: Key) -> Option(ComponentId) {
-  case dict.get(state.dependency_providers, key) {
+  case dict.get(state.committed_dependency_providers, key) {
     Ok(provider) -> Some(provider)
     Error(_) ->
       case state.phase, list.contains(state.schema.provides, key) {

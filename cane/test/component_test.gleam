@@ -35,7 +35,7 @@ fn handle_fake_core(
       process.send(state.events, protocol.ComponentReportedEvent(event))
       actor.continue(state)
     }
-    protocol.ComponentRequestedTargetView(reply, _) -> {
+    protocol.ComponentRequestedCurrentDependencyProviders(reply, _) -> {
       let #(reply_value, rest) = case state.replies {
         [next, ..rest] -> #(next, rest)
         [] -> #(state.fallback, [])
@@ -277,7 +277,7 @@ pub fn component_loading_lands_custom_then_stops_test() -> Result(
   ))) = process.receive(events, 1000)
 }
 
-pub fn loading_boundary_stops_on_view_change_test() -> Nil {
+pub fn loading_boundary_stops_on_dependency_provider_change_test() -> Nil {
   let assert [id1, id2, id3] = support.allocate_ids(3)
   let initial = dict.from_list([#("db", id1)])
   let changed = dict.from_list([#("db", id2)])
@@ -338,7 +338,7 @@ fn handle_dying_core(
   message: protocol.CoreMessage,
 ) -> actor.Next(DyingCoreState, protocol.CoreMessage) {
   case message {
-    protocol.ComponentRequestedTargetView(_, _) -> actor.stop()
+    protocol.ComponentRequestedCurrentDependencyProviders(_, _) -> actor.stop()
     protocol.ComponentReportedEvent(event) -> {
       process.send(state.events, protocol.ComponentReportedEvent(event))
       actor.continue(state)
@@ -362,14 +362,14 @@ fn start_dying_core() -> process.ActorRef(protocol.CoreMessage) {
 pub fn component_core_query_failures_unload_without_crashing_test() -> Nil {
   let assert [id4, id5] = support.allocate_ids(2)
   let #(core, events) = start_fake_core([Error(Nil)], Ok(dict.new()))
-  let schema = support.schema_done("viewer", [], [])
+  let schema = support.schema_done("observer", [], [])
   let handle = support.start_component(id4, schema, core)
   component.send(handle, protocol.CoreRequestedComponentLoad(dict.new()))
   assert process.receive(events, 1000)
     == Ok(
       protocol.ComponentReportedEvent(protocol.ComponentEnteredUnloadingState(
         id4,
-        [protocol.CoreUnavailable(id4, "view unavailable")],
+        [protocol.CoreUnavailable(id4, "dependency providers unavailable")],
         True,
       )),
     )
