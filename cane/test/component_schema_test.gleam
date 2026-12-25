@@ -1,7 +1,6 @@
 import cane/component_schema as cs
 import cane/core
 import cane/effect as eff
-import cane/flow
 import cane/key.{
   type KeySchema, type Namespace, default_namespace, key_schema, named_namespace,
 }
@@ -9,6 +8,7 @@ import cane/runtime/process
 import cane/symbol_table.{
   type OperationArg, type OperationHandler, type OperationOutcome, type Value,
 }
+import cane/yield
 import gleam/dict
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -47,17 +47,17 @@ pub fn build_delegates_to_effect_builder_test() -> Nil {
     Ok(value)
   }
   let handler = cs.read(respond)
-  let node = flow.Op(eff.Done)
+  let body = fn(_handle: yield.Handle) -> Nil { Nil }
   let via_component_schema =
     cs.new("widget")
     |> cs.in_namespace(namespace)
     |> cs.requires([dep_a, dep_b])
     |> cs.provides([out])
     |> cs.operation(out, "read", handler)
-    |> cs.start(node)
+    |> cs.start(body)
     |> cs.build()
   let via_effect =
-    eff.schema("widget", fn() { flow.run(node) })
+    eff.schema("widget", fn() { yield.run(body) })
     |> eff.in_namespace(namespace)
     |> eff.requires([dep_a.name, dep_b.name])
     |> eff.provides([out.name])
@@ -80,11 +80,16 @@ pub fn build_delegates_to_effect_builder_test() -> Nil {
   assert dict.keys(cs_ops) == ["read"]
   assert dict.keys(eff_ops) == ["read"]
 
-  let #(cs_op, _cs_next) =
-    eff.advance(via_component_schema.effect(), eff.Nothing)
-  let #(eff_op, _eff_next) = eff.advance(via_effect.effect(), eff.Nothing)
-  let assert eff.Done = cs_op
-  let assert eff.Done = eff_op
+  let assert Ok(runtime_a) = core.start()
+  let assert Ok(cs_out) = core.insert(runtime_a, None, via_component_schema)
+  assert cs_out.errors == []
+  let assert Ok(cs_settled) = core.settle(runtime_a)
+  assert cs_settled.errors == []
+  let assert Ok(runtime_b) = core.start()
+  let assert Ok(eff_out) = core.insert(runtime_b, None, via_effect)
+  assert eff_out.errors == []
+  let assert Ok(eff_settled) = core.settle(runtime_b)
+  assert eff_settled.errors == []
   Nil
 }
 
@@ -125,24 +130,31 @@ pub fn read_provider_observer_on_kernel_test() -> Nil {
       "read",
       cs.read(fn(_value: Value) { Ok(process.to_dynamic(41)) }),
     )
-    |> cs.start(
-      flow.Op(eff.provide(counter, 7))
-      |> flow.op(eff.Done),
-    )
+    |> cs.start(fn(handle: yield.Handle) -> Nil {
+      let _ = yield.yield(handle, fn() { eff.provide(counter, 7) })
+      Nil
+    })
     |> cs.build()
   let observer =
     cs.new("observer")
     |> cs.requires([counter])
     |> cs.provides([ready])
-    |> cs.start(
-      flow.Op(eff.Call(counter.name, "read", dynamic.nil()))
-      |> flow.branch(fn(feedback) {
-        case eff.decode_outcome(decode_int, feedback) {
-          Ok(answer) -> flow.Op(eff.provide(ready, answer))
-          Error(_) -> flow.Op(eff.Abort)
+    |> cs.start(fn(handle: yield.Handle) -> Nil {
+      let feedback =
+        yield.yield(handle, fn() {
+          eff.Call(counter.name, "read", dynamic.nil())
+        })
+      case eff.decode_outcome(decode_int, feedback) {
+        Ok(answer) -> {
+          let _ = yield.yield(handle, fn() { eff.provide(ready, answer) })
+          Nil
         }
-      }),
-    )
+        Error(_) -> {
+          let _ = yield.yield(handle, fn() { eff.Abort })
+          Nil
+        }
+      }
+    })
     |> cs.build()
 
   let assert Ok(handle) = core.start()
@@ -204,31 +216,43 @@ pub fn write_updates_and_read_keeps_value_on_kernel_test() -> Nil {
     |> cs.provides([counter])
     |> cs.operation(counter, "bump", add_handler())
     |> cs.operation(counter, "peek", peek_handler())
-    |> cs.start(
-      flow.Op(eff.provide(counter, 1))
-      |> flow.op(eff.Done),
-    )
+    |> cs.start(fn(handle: yield.Handle) -> Nil {
+      let _ = yield.yield(handle, fn() { eff.provide(counter, 1) })
+      Nil
+    })
     |> cs.build()
   let consumer =
     cs.new("reader")
     |> cs.requires([counter])
     |> cs.provides([result])
-    |> cs.start(
-      flow.Op(eff.Call(counter.name, "bump", process.to_dynamic(4)))
-      |> flow.branch(fn(feedback) {
-        case eff.decode_outcome(decode_int, feedback) {
-          Ok(_updated) ->
-            flow.Op(eff.Call(counter.name, "peek", dynamic.nil()))
-            |> flow.branch(fn(peek_feedback) {
-              case eff.decode_outcome(decode_int, peek_feedback) {
-                Ok(peeked) -> flow.Op(eff.provide(result, peeked))
-                Error(_) -> flow.Op(eff.Abort)
-              }
+    |> cs.start(fn(handle: yield.Handle) -> Nil {
+      let bump_feedback =
+        yield.yield(handle, fn() {
+          eff.Call(counter.name, "bump", process.to_dynamic(4))
+        })
+      case eff.decode_outcome(decode_int, bump_feedback) {
+        Ok(_updated) -> {
+          let peek_feedback =
+            yield.yield(handle, fn() {
+              eff.Call(counter.name, "peek", dynamic.nil())
             })
-          Error(_) -> flow.Op(eff.Abort)
+          case eff.decode_outcome(decode_int, peek_feedback) {
+            Ok(peeked) -> {
+              let _ = yield.yield(handle, fn() { eff.provide(result, peeked) })
+              Nil
+            }
+            Error(_) -> {
+              let _ = yield.yield(handle, fn() { eff.Abort })
+              Nil
+            }
+          }
         }
-      }),
-    )
+        Error(_) -> {
+          let _ = yield.yield(handle, fn() { eff.Abort })
+          Nil
+        }
+      }
+    })
     |> cs.build()
 
   let assert Ok(handle) = core.start()
@@ -266,8 +290,6 @@ pub fn handlers_reject_missing_binding_test() -> Nil {
 
 pub fn build_without_start_completes_immediately_test() -> Nil {
   let built = cs.new("empty") |> cs.build()
-  let #(op, _next) = eff.advance(built.effect(), eff.Nothing)
-  let assert eff.Done = op
 
   let assert Ok(handle) = core.start()
   let assert Ok(inserted) = core.insert(handle, None, built)
@@ -286,10 +308,10 @@ pub fn later_operation_registration_wins_test() -> Nil {
     |> cs.provides([value_key])
     |> cs.operation(value_key, "get", first)
     |> cs.operation(value_key, "get", second)
-    |> cs.start(
-      flow.Op(eff.provide(value_key, 1))
-      |> flow.op(eff.Done),
-    )
+    |> cs.start(fn(handle: yield.Handle) -> Nil {
+      let _ = yield.yield(handle, fn() { eff.provide(value_key, 1) })
+      Nil
+    })
     |> cs.build()
 
   let assert Ok(ops) = dict.get(built.operations, value_key.name)
@@ -299,6 +321,24 @@ pub fn later_operation_registration_wins_test() -> Nil {
     handler(dynamic.nil(), Some(process.to_dynamic(1)))
   assert decode_string(outcome) == Ok("second")
   Nil
+}
+
+fn bump_until_three(
+  handle: yield.Handle,
+  key: String,
+  last: Int,
+) -> Result(Int, Nil) {
+  case last >= 3 {
+    True -> Ok(last)
+    False -> {
+      let feedback =
+        yield.yield(handle, fn() { eff.Call(key, "bump", dynamic.nil()) })
+      case eff.decode_outcome(decode_int, feedback) {
+        Ok(number) -> bump_until_three(handle, key, number)
+        Error(_) -> Error(Nil)
+      }
+    }
+  }
 }
 
 pub fn loop_and_branch_in_start_run_on_kernel_test() -> Nil {
@@ -320,30 +360,27 @@ pub fn loop_and_branch_in_start_run_on_kernel_test() -> Nil {
         }
       }),
     )
-    |> cs.start(
-      flow.Op(eff.provide(counter, 0))
-      |> flow.op(eff.Done),
-    )
+    |> cs.start(fn(handle: yield.Handle) -> Nil {
+      let _ = yield.yield(handle, fn() { eff.provide(counter, 0) })
+      Nil
+    })
     |> cs.build()
   let consumer =
     cs.new("counter-consumer")
     |> cs.requires([counter])
     |> cs.provides([ready])
-    |> cs.start(
-      flow.Op(eff.Call(counter.name, "bump", dynamic.nil()))
-      |> flow.loop(fn(feedback) {
-        case eff.decode_outcome(decode_int, feedback) {
-          Ok(n) -> n >= 3
-          Error(_) -> True
+    |> cs.start(fn(handle: yield.Handle) -> Nil {
+      case bump_until_three(handle, counter.name, 0) {
+        Ok(number) -> {
+          let _ = yield.yield(handle, fn() { eff.provide(ready, number) })
+          Nil
         }
-      })
-      |> flow.branch(fn(feedback) {
-        case eff.decode_outcome(decode_int, feedback) {
-          Ok(n) -> flow.Op(eff.provide(ready, n))
-          Error(_) -> flow.Op(eff.Abort)
+        Error(_) -> {
+          let _ = yield.yield(handle, fn() { eff.Abort })
+          Nil
         }
-      }),
-    )
+      }
+    })
     |> cs.build()
 
   let assert Ok(handle) = core.start()

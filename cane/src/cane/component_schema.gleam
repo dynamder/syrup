@@ -1,12 +1,12 @@
 //// User-side schema declaration pipeline: builds `effect.ComponentSchema` from
-//// `KeySchema` contracts and a `flow.AstNode` program by delegating to `cane/effect`.
+//// `KeySchema` contracts and a `cane/yield` body by delegating to `cane/effect`.
 
 import cane/effect as eff
-import cane/flow
 import cane/key.{type Key, type KeySchema, type Namespace, default_namespace}
 import cane/symbol_table.{
   type OperationArg, type OperationHandler, type OperationOutcome, type Value,
 }
+import cane/yield
 import gleam/list
 import gleam/option.{type Option, None, Some}
 
@@ -17,12 +17,12 @@ pub opaque type ComponentSchemaBuilder {
     deps: List(KeySchema),
     provides: List(KeySchema),
     operations: List(#(Key, String, OperationHandler)),
-    node: Option(flow.AstNode),
+    body: Option(fn(yield.Handle) -> Nil),
   )
 }
 
 /// Starts a builder in the default namespace with no deps, provides,
-/// operations, or start node.
+/// operations, or body.
 pub fn new(name: String) -> ComponentSchemaBuilder {
   ComponentSchemaBuilder(
     name: name,
@@ -30,7 +30,7 @@ pub fn new(name: String) -> ComponentSchemaBuilder {
     deps: [],
     provides: [],
     operations: [],
-    node: None,
+    body: None,
   )
 }
 
@@ -69,22 +69,23 @@ pub fn operation(
   )
 }
 
+/// Sets the coroutine body started on component load; a normal return means
+/// `eff.Done`.
 pub fn start(
   b: ComponentSchemaBuilder,
-  node: flow.AstNode,
+  body: fn(yield.Handle) -> Nil,
 ) -> ComponentSchemaBuilder {
-  ComponentSchemaBuilder(..b, node: Some(node))
+  ComponentSchemaBuilder(..b, body: Some(body))
 }
 
-/// Assembles the schema; when `start` was never called the component body runs
-/// `flow.Op(eff.Done)` and finishes immediately.
+/// Assembles the schema; when `start` was never called the body does nothing and
+/// finishes with an implicit `eff.Done`.
 pub fn build(b: ComponentSchemaBuilder) -> eff.ComponentSchema {
-  let effect = fn() -> eff.Effect {
-    case b.node {
-      Some(node) -> flow.run(node)
-      None -> flow.run(flow.Op(eff.Done))
-    }
+  let body = case b.body {
+    Some(body) -> body
+    None -> fn(_handle: yield.Handle) -> Nil { Nil }
   }
+  let effect = fn() -> eff.Effect { yield.run(body) }
   let builder =
     eff.schema(b.name, effect)
     |> eff.in_namespace(b.namespace)
