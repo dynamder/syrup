@@ -1,4 +1,3 @@
-import cane/types
 import gleam/dynamic.{type Dynamic}
 
 pub type Subject(message)
@@ -38,7 +37,9 @@ pub fn stop_supervisor(pid: Pid, timeout: Int) -> Nil
 @external(erlang, "cane_runtime_ffi", "spawn_custom")
 pub fn spawn_custom(
   run: fn() -> Dynamic,
-  deliver: fn(types.CustomResult) -> Nil,
+  deliver: fn(
+    Result(#(Dynamic, List(fn() -> Nil)), #(String, List(fn() -> Nil))),
+  ) -> Nil,
 ) -> Nil
 
 @external(erlang, "cane_runtime_ffi", "register_undo")

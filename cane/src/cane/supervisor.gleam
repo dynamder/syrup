@@ -37,5 +37,5 @@ pub fn start() -> Result(Supervised, SupervisorError) {
 }
 
 pub fn stop(s: Supervised) -> Nil {
-  process.stop_supervisor(s.pid, protocol.call_timeout_ms)
+  process.stop_supervisor(s.pid, protocol.request_timeout_ms)
 }

@@ -1,18 +1,16 @@
 //// Human-runnable demo of the cane runtime using real OTP processes.
 
+import cane/binding.{type KeySchema, type Value, default_namespace, key_schema}
 import cane/core
-import cane/effect as eff
-import cane/key
+import cane/effect.{type OperationHandler} as eff
 import cane/runtime/process
-import cane/step_result as sr
-import cane/types.{type OperationHandler, type Value}
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some}
 import gleam/result
 
 fn done() -> eff.Effect {
-  eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+  eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
     #(eff.Done, done())
   })
 }
@@ -38,21 +36,18 @@ fn bool_text(flag: Bool) -> String {
   }
 }
 
-fn provide_effect(contract: key.KeyContract(a), value: a) -> eff.Effect {
-  eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
-    #(eff.Next(key.provide(contract, value)), done())
+fn provide_effect(schema: KeySchema, value: a) -> eff.Effect {
+  eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
+    #(eff.Next(eff.provide(schema, value)), done())
   })
 }
 
-fn value_provider(
-  contract: key.KeyContract(a),
-  value: a,
-) -> eff.ComponentSchema {
-  key.schema(
-    contract,
-    "provider-" <> key.namespace_of(contract) <> "-" <> key.key_of(contract),
+fn value_provider(schema: KeySchema, value: a) -> eff.ComponentSchema {
+  eff.schema_for(
+    schema,
+    "provider-" <> schema.namespace <> "-" <> schema.name,
     [],
-    fn() -> eff.Effect { provide_effect(contract, value) },
+    fn() -> eff.Effect { provide_effect(schema, value) },
   )
 }
 
@@ -73,50 +68,43 @@ fn read_handler(
 }
 
 fn read_provider(
-  contract: key.KeyContract(String),
+  schema: KeySchema,
   value: String,
   report: process.ActorRef(String),
 ) -> eff.ComponentSchema {
-  key.schema(contract, "service-" <> value, [], fn() -> eff.Effect {
-    provide_effect(contract, value)
+  eff.schema_for(schema, "service-" <> value, [], fn() -> eff.Effect {
+    provide_effect(schema, value)
   })
-  |> eff.with_operation(
-    key.key_of(contract),
-    "get",
-    read_handler(report, value),
-  )
+  |> eff.with_operation(schema.name, "get", read_handler(report, value))
 }
 
-fn observer(
-  service: key.KeyContract(String),
-  observed: key.KeyContract(String),
-) -> eff.ComponentSchema {
+fn observer(service: KeySchema, observed: KeySchema) -> eff.ComponentSchema {
   let after =
-    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
-      case key.decode_outcome(service, last) {
-        Ok(text) -> #(eff.Next(key.provide(observed, text)), done())
+    eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
+      case eff.decode_outcome(decode_string, last) {
+        Ok(text) -> #(eff.Next(eff.provide(observed, text)), done())
         Error(_) -> #(eff.Abort, done())
       }
     })
-  key.schema(observed, "observer", [key.key_of(service)], fn() -> eff.Effect {
-    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
-      #(eff.Next(eff.Operate(key.key_of(service), "get", dynamic.nil())), after)
+  eff.schema_for(observed, "observer", [service.name], fn() -> eff.Effect {
+    eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
+      #(eff.Next(eff.Call(service.name, "get", dynamic.nil())), after)
     })
   })
 }
 
 fn instantiate_child(child: eff.ComponentSchema) -> eff.Effect {
   let after =
-    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       case last {
-        sr.Component(child_id) -> #(
+        eff.Component(child_id) -> #(
           eff.Next(eff.Provide("child_id", dynamic.int(child_id))),
           done(),
         )
         _ -> #(eff.Abort, done())
       }
     })
-  eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+  eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
     #(eff.Next(eff.Instantiate(child)), after)
   })
 }
@@ -128,7 +116,7 @@ fn insert(runtime: core.CoreHandle, schema: eff.ComponentSchema) -> Int {
 }
 
 fn lookup_value(
-  contract: key.KeyContract(a),
+  decoder: fn(Value) -> Result(a, String),
   runtime: core.CoreHandle,
   caller: Int,
   key_name: String,
@@ -136,7 +124,7 @@ fn lookup_value(
   let assert Ok(outcome) = core.lookup(runtime, caller, key_name)
   assert outcome.errors == []
   let assert Some(value) = outcome.value
-  let assert Ok(decoded) = key.decode(contract, value)
+  let assert Ok(decoded) = decoder(value)
   decoded
 }
 
@@ -144,26 +132,20 @@ pub fn main() -> Nil {
   process.println("=== cane runtime demo ===")
   let assert Ok(runtime) = core.start()
 
-  let greeting = key.default_contract("greeting", ["get"], decode_string)
-  let greeting_observed =
-    key.default_contract("greeting_observed", [], decode_string)
+  let greeting = key_schema(default_namespace, "greeting", ["get"])
+  let greeting_observed = key_schema(default_namespace, "greeting_observed", [])
   let _ = insert(runtime, read_provider(greeting, "hello", process.new_ref()))
   let observer_id = insert(runtime, observer(greeting, greeting_observed))
   let observed =
-    lookup_value(
-      greeting_observed,
-      runtime,
-      observer_id,
-      key.key_of(greeting_observed),
-    )
+    lookup_value(decode_string, runtime, observer_id, greeting_observed.name)
   process.println(
     "[typed contract] namespace="
-    <> key.namespace_of(greeting)
+    <> greeting.namespace
     <> " key="
-    <> key.key_of(greeting),
+    <> greeting.name,
   )
   let custom_decoded = case
-    key.decode_outcome(greeting, sr.Custom(dynamic.string("hello")))
+    eff.decode_outcome(decode_string, eff.Custom(dynamic.string("hello")))
   {
     Error(_) -> False
     Ok(_) -> True
@@ -171,59 +153,47 @@ pub fn main() -> Nil {
   process.println(
     "[typed contract] custom-outcome-decoded=" <> bool_text(custom_decoded),
   )
-  process.println("[provider+operate] observer=" <> observed)
+  process.println("[provider+call] observer=" <> observed)
 
-  let child_contract =
-    key.contract("child-space", "child_value", [], decode_string)
-  let child_schema = value_provider(child_contract, "child-ok")
+  let child_schema_key = key_schema("child-space", "child_value", [])
+  let child_schema = value_provider(child_schema_key, "child-ok")
   let parent_schema =
     eff.schema("parent", [], ["child_id"], fn() -> eff.Effect {
       instantiate_child(child_schema)
     })
   let parent_id = insert(runtime, parent_schema)
-  let child_id_contract = key.default_contract("child_id", [], decode_int)
-  let child_id = lookup_value(child_id_contract, runtime, parent_id, "child_id")
+  let child_id = lookup_value(decode_int, runtime, parent_id, "child_id")
   let child_value =
-    lookup_value(child_contract, runtime, child_id, key.key_of(child_contract))
+    lookup_value(decode_string, runtime, child_id, child_schema_key.name)
   process.println("[dynamic child] value=" <> child_value)
 
-  let contract_a = key.contract("tenant-a", "db", [], decode_string)
-  let contract_b = key.contract("tenant-b", "db", [], decode_string)
+  let contract_a = key_schema("tenant-a", "db", [])
+  let contract_b = key_schema("tenant-b", "db", [])
   let _ = insert(runtime, value_provider(contract_a, "A"))
   let _ = insert(runtime, value_provider(contract_b, "B"))
   let dep_a =
     insert(runtime, eff.schema_in("tenant-a", "dep-a", ["db"], [], done))
   let dep_b =
     insert(runtime, eff.schema_in("tenant-b", "dep-b", ["db"], [], done))
-  let seen_a = lookup_value(contract_a, runtime, dep_a, "db")
-  let seen_b = lookup_value(contract_b, runtime, dep_b, "db")
+  let seen_a = lookup_value(decode_string, runtime, dep_a, "db")
+  let seen_b = lookup_value(decode_string, runtime, dep_b, "db")
   process.println(
     "[namespace isolation] tenant-a=" <> seen_a <> " tenant-b=" <> seen_b,
   )
 
   let reads = process.new_ref()
-  let backend = key.default_contract("backend", ["get"], decode_string)
-  let backend_seen = key.default_contract("backend_seen", [], decode_string)
+  let backend = key_schema(default_namespace, "backend", ["get"])
+  let backend_seen = key_schema(default_namespace, "backend_seen", [])
   let old_id = insert(runtime, read_provider(backend, "v1", reads))
   let backend_observer = insert(runtime, observer(backend, backend_seen))
   let before =
-    lookup_value(
-      backend_seen,
-      runtime,
-      backend_observer,
-      key.key_of(backend_seen),
-    )
+    lookup_value(decode_string, runtime, backend_observer, backend_seen.name)
   assert process.receive(reads, 1000) == Ok("v1")
   let assert Ok(replaced) =
     core.replace(runtime, old_id, read_provider(backend, "v2", reads))
   assert replaced.errors == []
   let after =
-    lookup_value(
-      backend_seen,
-      runtime,
-      backend_observer,
-      key.key_of(backend_seen),
-    )
+    lookup_value(decode_string, runtime, backend_observer, backend_seen.name)
   assert process.receive(reads, 1000) == Ok("v2")
   let old_removed = case core.lookup(runtime, old_id, "backend") {
     Error(_) -> True

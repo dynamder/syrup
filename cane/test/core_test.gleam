@@ -1,9 +1,8 @@
 import cane/core
-import cane/custom
 import cane/effect as eff
+import cane/protocol
 import cane/runtime/actor as rt
 import cane/runtime/process
-import cane/types
 import gleam/dynamic
 import gleam/option.{None, Some}
 import gleam/otp/actor
@@ -56,10 +55,10 @@ pub fn core_lifecycle_lookup_and_retire_test() -> Nil {
   let assert Ok(after_lookup) = core.lookup(handle, observer_id, "db")
   assert after_lookup.value == None
   let assert Error(error) = core.lookup(handle, provider_id, "db")
-  assert error == types.CoreEnvError(types.UnknownComponent(provider_id))
+  assert error == protocol.CoreEnvError(protocol.UnknownComponent(provider_id))
   let assert Ok(settled) = core.settle(handle)
   assert settled.errors == []
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
 }
 
 pub fn core_custom_worker_is_async_and_replies_after_stable_test() -> Nil {
@@ -109,7 +108,7 @@ pub fn core_custom_worker_is_async_and_replies_after_stable_test() -> Nil {
   assert support.decode_string(value) == Ok("from-custom")
   let assert Ok(settled) = core.settle(handle)
   assert settled.errors == []
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
 }
 
 pub fn core_abort_rollback_and_lifo_undo_test() -> Nil {
@@ -125,12 +124,12 @@ pub fn core_abort_rollback_and_lifo_undo_test() -> Nil {
   assert rolled_back.value == None
   let assert Ok(settled_abort) = core.settle(handle)
   assert settled_abort.errors == []
-  assert settled_abort.value == types.Stable
+  assert settled_abort.value == protocol.Stable
 
   let events = process.new_ref()
   let run = fn() -> dynamic.Dynamic {
-    custom.register_undo(fn() -> Nil { process.send(events, "first") })
-    custom.register_undo(fn() -> Nil { process.send(events, "second") })
+    eff.register_undo(fn() -> Nil { process.send(events, "first") })
+    eff.register_undo(fn() -> Nil { process.send(events, "second") })
     dynamic.string("from-custom")
   }
   let lifo =
@@ -151,14 +150,14 @@ pub fn core_abort_rollback_and_lifo_undo_test() -> Nil {
   let assert Ok(retired) = core.retire(handle, lifo_id)
   assert retired.errors == []
   let assert Ok(settled) = core.settle(handle)
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
   let assert Error(error) = core.lookup(handle, lifo_id, "k")
-  assert error == types.CoreEnvError(types.UnknownComponent(lifo_id))
+  assert error == protocol.CoreEnvError(protocol.UnknownComponent(lifo_id))
   assert process.receive(events, 1000) == Ok("second")
   assert process.receive(events, 1000) == Ok("first")
 }
 
-pub fn core_custom_failure_and_unsupported_steps_test() -> Nil {
+pub fn core_custom_failure_and_unsupported_actions_test() -> Nil {
   let assert Ok(handle) = core.start()
   let failing = fn() -> dynamic.Dynamic { panic as "boom" }
   let failing_schema =
@@ -170,34 +169,32 @@ pub fn core_custom_failure_and_unsupported_steps_test() -> Nil {
       )
     })
   let assert Ok(fail_out) = core.insert(handle, None, failing_schema)
-  let assert [types.CustomFailed(fail_id, _)] = fail_out.errors
+  let assert [protocol.CustomFailed(fail_id, _)] = fail_out.errors
   assert fail_id == fail_out.value
   let assert Ok(failed_lookup) = core.lookup(handle, fail_id, "k")
   assert failed_lookup.value == None
 
-  let operate_schema =
-    eff.schema("ops", [], [], fn() -> eff.Effect {
-      support.operate_effect("db")
-    })
-  let assert Ok(op_out) = core.insert(handle, None, operate_schema)
-  assert op_out.errors == [types.OperateProviderMissing(op_out.value, "db")]
+  let call_schema =
+    eff.schema("ops", [], [], fn() -> eff.Effect { support.call_effect("db") })
+  let assert Ok(op_out) = core.insert(handle, None, call_schema)
+  assert op_out.errors == [protocol.CallProviderMissing(op_out.value, "db")]
 
   let undeclared_schema =
     eff.schema("bad-provide", [], [], fn() -> eff.Effect {
       support.once(eff.Provide("k", dynamic.string("x")))
     })
   let assert Ok(bad_out) = core.insert(handle, None, undeclared_schema)
-  assert bad_out.errors == [types.UndeclaredProvide(bad_out.value, "k")]
+  assert bad_out.errors == [protocol.UndeclaredProvide(bad_out.value, "k")]
   let assert Ok(settled) = core.settle(handle)
   assert settled.errors == []
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
 }
 
 pub fn custom_failure_runs_registered_undo_test() -> Nil {
   let assert Ok(handle) = core.start()
   let compensated = process.new_ref()
   let failing = fn() -> dynamic.Dynamic {
-    custom.register_undo(fn() -> Nil { process.send(compensated, "undone") })
+    eff.register_undo(fn() -> Nil { process.send(compensated, "undone") })
     panic as "boom"
   }
   let schema =
@@ -210,7 +207,7 @@ pub fn custom_failure_runs_registered_undo_test() -> Nil {
     })
   let assert Ok(outcome) = core.insert(handle, None, schema)
   let id = outcome.value
-  let assert [types.CustomFailed(failed_id, _)] = outcome.errors
+  let assert [protocol.CustomFailed(failed_id, _)] = outcome.errors
   assert failed_id == id
   assert process.receive(compensated, 1000) == Ok("undone")
   let assert Ok(found) = core.lookup(handle, id, "k")
@@ -218,7 +215,7 @@ pub fn custom_failure_runs_registered_undo_test() -> Nil {
 
   let assert Ok(retired) = core.retire(handle, id)
   assert retired.errors == []
-  let assert Error(types.CoreEnvError(types.UnknownComponent(removed))) =
+  let assert Error(protocol.CoreEnvError(protocol.UnknownComponent(removed))) =
     core.lookup(handle, id, "k")
   assert removed == id
 }
@@ -227,7 +224,7 @@ pub fn provider_undo_runs_after_dependents_inactive_test() -> Nil {
   let assert Ok(handle) = core.start()
   let events = process.new_ref()
   let provider_run = fn() -> dynamic.Dynamic {
-    custom.register_undo(fn() -> Nil { process.send(events, "provider") })
+    eff.register_undo(fn() -> Nil { process.send(events, "provider") })
     dynamic.string("started")
   }
   let provider_schema =
@@ -243,7 +240,7 @@ pub fn provider_undo_runs_after_dependents_inactive_test() -> Nil {
   let provider_id = provider_out.value
 
   let dependent_run = fn() -> dynamic.Dynamic {
-    custom.register_undo(fn() -> Nil { process.send(events, "dependent") })
+    eff.register_undo(fn() -> Nil { process.send(events, "dependent") })
     dynamic.string("done")
   }
   let dependent_schema =
@@ -277,5 +274,5 @@ pub fn lookup_after_provider_withdrawal_returns_none_test() -> Nil {
   let assert Ok(after) = core.lookup(handle, observer_id, "db")
   assert after.value == None
   let assert Ok(settled) = core.settle(handle)
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
 }

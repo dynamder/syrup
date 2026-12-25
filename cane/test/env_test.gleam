@@ -1,7 +1,8 @@
+import cane/binding.{default_namespace}
 import cane/core
 import cane/env
+import cane/protocol
 import cane/runtime/process
-import cane/types
 import gleam/dict
 import gleam/dynamic
 import gleam/list
@@ -30,13 +31,13 @@ pub fn conflicting_provider_waits_then_activates_test() -> Nil {
   let assert Ok(retired) = core.retire(handle, first_id)
   assert retired.errors == []
   let assert Error(error1) = core.lookup(handle, first_id, "k")
-  assert error1 == types.CoreEnvError(types.UnknownComponent(first_id))
+  assert error1 == protocol.CoreEnvError(protocol.UnknownComponent(first_id))
   let assert Ok(found2) = core.lookup(handle, second_id, "k")
   let assert Some(value2) = found2.value
   assert support.decode_string(value2) == Ok("two")
   let assert Ok(settled) = core.settle(handle)
   assert settled.errors == []
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
 }
 
 pub fn retired_inactive_is_removed_test() -> Nil {
@@ -46,16 +47,16 @@ pub fn retired_inactive_is_removed_test() -> Nil {
   assert outcome.errors == []
   let id = outcome.value
   let assert Ok(first) = core.settle(handle)
-  assert first.value == types.Stable
+  assert first.value == protocol.Stable
   let assert Ok(waiting) = core.lookup(handle, id, "missing")
   assert waiting.value == None
 
   let assert Ok(retired) = core.retire(handle, id)
   assert retired.errors == []
   let assert Ok(settled) = core.settle(handle)
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
   let assert Error(error) = core.lookup(handle, id, "missing")
-  assert error == types.CoreEnvError(types.UnknownComponent(id))
+  assert error == protocol.CoreEnvError(protocol.UnknownComponent(id))
 }
 
 pub fn provider_view_change_stops_loading_and_active_test() -> Nil {
@@ -129,26 +130,11 @@ pub fn published_provider_tracks_active_provider_test() -> Nil {
       provider_handle,
     )
   let #(env2, _) = env.plan(env1)
-  assert !env.is_published_provider_in(
-    env2,
-    types.default_namespace,
-    "k",
-    provider,
-  )
+  assert !env.is_published_provider_in(env2, default_namespace, "k", provider)
   let env3 = env.activate(env2, provider, ["k"])
-  assert env.is_published_provider_in(
-    env3,
-    types.default_namespace,
-    "k",
-    provider,
-  )
+  assert env.is_published_provider_in(env3, default_namespace, "k", provider)
   let env4 = env.enter_unloading(env3, provider, False)
-  assert !env.is_published_provider_in(
-    env4,
-    types.default_namespace,
-    "k",
-    provider,
-  )
+  assert !env.is_published_provider_in(env4, default_namespace, "k", provider)
 
   let #(env5, replacement) =
     env.add_component(
@@ -159,23 +145,13 @@ pub fn published_provider_tracks_active_provider_test() -> Nil {
     )
   assert !env.is_published_provider_in(
     env5,
-    types.default_namespace,
+    default_namespace,
     "k",
     replacement,
   )
   let env6 = env.activate(env5, replacement, ["k"])
-  assert env.is_published_provider_in(
-    env6,
-    types.default_namespace,
-    "k",
-    replacement,
-  )
-  assert !env.is_published_provider_in(
-    env6,
-    types.default_namespace,
-    "k",
-    provider,
-  )
+  assert env.is_published_provider_in(env6, default_namespace, "k", replacement)
+  assert !env.is_published_provider_in(env6, default_namespace, "k", provider)
 }
 
 pub fn lookup_invalidation_only_touches_involved_components_test() -> Nil {
@@ -201,19 +177,9 @@ pub fn retired_active_provider_is_not_published_test() -> Result(
     )
   let #(env2, _) = env.plan(env1)
   let env3 = env.activate(env2, provider, ["k"])
-  assert env.is_published_provider_in(
-    env3,
-    types.default_namespace,
-    "k",
-    provider,
-  )
+  assert env.is_published_provider_in(env3, default_namespace, "k", provider)
   let assert Ok(env4) = env.mark_retired(env3, provider)
-  assert !env.is_published_provider_in(
-    env4,
-    types.default_namespace,
-    "k",
-    provider,
-  )
+  assert !env.is_published_provider_in(env4, default_namespace, "k", provider)
 
   let dependent_handle = process.new_ref()
   let #(env5, dependent) =
@@ -229,11 +195,11 @@ pub fn retired_active_provider_is_not_published_test() -> Result(
 pub fn instantiate_parent_requires_serving_state_test() -> Nil {
   let env0 = env.new()
   let handle = process.new_ref()
-  let assert Error(types.InstantiateFailed(9, None, _)) =
+  let assert Error(protocol.InstantiateFailed(9, None, _)) =
     env.validate_instantiate_parent(env0, 9)
   let #(env1, id) =
     env.add_component(env0, None, support.schema_done("parent", [], []), handle)
-  let assert Error(types.InstantiateFailed(rejected_parent, None, _)) =
+  let assert Error(protocol.InstantiateFailed(rejected_parent, None, _)) =
     env.validate_instantiate_parent(env1, id)
   assert rejected_parent == id
   let #(env2, _) = env.plan(env1)
@@ -243,11 +209,11 @@ pub fn instantiate_parent_requires_serving_state_test() -> Nil {
   let env4 = env.activate(env3, id, [])
   let assert Ok(Nil) = env.validate_instantiate_parent(env4, id)
   let env5 = env.enter_unloading(env4, id, False)
-  let assert Error(types.InstantiateFailed(rejected_parent, None, _)) =
+  let assert Error(protocol.InstantiateFailed(rejected_parent, None, _)) =
     env.validate_instantiate_parent(env5, id)
   assert rejected_parent == id
   let assert Ok(env6) = env.mark_retired(env4, id)
-  let assert Error(types.InstantiateFailed(rejected_parent, None, _)) =
+  let assert Error(protocol.InstantiateFailed(rejected_parent, None, _)) =
     env.validate_instantiate_parent(env6, id)
   assert rejected_parent == id
 }

@@ -31,11 +31,15 @@ import gleam/dynamic.{type Dynamic}
 
 pub type Key = String
 pub type Value = Dynamic
+pub type Namespace = String
+pub const default_namespace: Namespace = "default"
 
 pub type KeySchema {
-  KeySchema(name: Key, ops: List(String))
+  KeySchema(namespace: Namespace, name: Key, ops: List(String))
 }
 ```
+
+`cane/binding` 提供上述原语与 `key_schema(namespace, name, ops)` 构造器。
 
 - `Namespace`：key 的解析作用域。同一 key 可映射到 `(Namespace, Key)` 的不同绑定；简化系统只有一个默认 Namespace。
 
@@ -62,7 +66,7 @@ struct ComponentSchema {
     name: String,
     deps: Vec<Key>,
     provides: Vec<Key>,
-    effect: EffectFactory,
+    effect: fn() -> Effect,
 }
 ```
 
@@ -80,13 +84,13 @@ fn lookup(env: &Environment, caller: ComponentId, key: Key) -> Option<&Value> {
 
 - 一个 key 在任意时刻至多有一个 Active provider。
 - `view: HashMap<Key, ComponentId>` 只缓存 deps → provider id，不复制值。
-- Provide 写自己的 `table`；Operate 写 provider 的 `table`。
+- Provide 写自己的 `table`；Call 写 provider 的 `table`。
 
-### 1.3 Provide 与 Operate
+### 1.3 Provide 与 Call
 
 - `Provide`：创建/发布自己的绑定。`key ∈ schema.provides`；写自己的 `table`；逆操作为删除该绑定；无 outcome。
-- `Operate`：对已有 key 的 provider 调用操作。写 `provider.table[key]`；逆操作为恢复旧值；返回 outcome。
-- `Operate` 通常操作依赖 key，也可以操作自己已提供的 key。
+- `Call`：对已有 key 的 provider 调用操作。写 `provider.table[key]`；逆操作为恢复旧值；返回 outcome。
+- `Call` 通常操作依赖 key，也可以操作自己已提供的 key。
 
 ### 1.4 何时才需要 key
 
@@ -100,7 +104,7 @@ fn lookup(env: &Environment, caller: ComponentId, key: Key) -> Option<&Value> {
 
 不需要 key：
 
-- 没有共享、没有替换需求的一次性 OS/终端 I/O；直接走 `Step::Custom(fn() -> Dynamic)`。
+- 没有共享、没有替换需求的一次性 OS/终端 I/O；直接走 `EffectAction::RunCustom(fn() -> Dynamic)`。
 - 只有需要自动补偿时，才让 Custom 闭包自己登记 inverse/undo。
 
 ## 2. 分层状态机
@@ -108,7 +112,7 @@ fn lookup(env: &Environment, caller: ComponentId, key: Key) -> Option<&Value> {
 ### 2.1 第一层：Environment 全局状态机
 
 - `EnvState::Stable`：没有可推进的转换。
-- `EnvState::Unstable`：存在可推进的转换；`settle()` 反复 `step()` 直到稳定。
+- `EnvState::Unstable`：存在可推进的转换；`settle()` 反复推进直到稳定。
 
 ```rust
 fn insert_component(
@@ -132,7 +136,7 @@ enum ComponentState {
     Inactive,
     Loading {
         iter: Box<dyn Effect>,
-        input: StepResult,
+        input: EffectFeedback,
         undo: Vec<Undo>,
         view: HashMap<Key, ComponentId>,
     },
@@ -149,7 +153,7 @@ enum ComponentState {
 
 ```text
 Inactive  --deps_ready--> Loading
-Loading   --effect step--> Loading
+Loading   --advance-----> Loading
 Loading   --Done--------> Active
 Loading   --Abort-------> Unloading   // 扩展：加载期主动失败
 Active    --deps lost / retired--> Unloading
@@ -169,25 +173,25 @@ retired + Inactive -----> 从 Environment.components 删除
 
 ```rust
 trait Effect {
-    fn next(&mut self, last: StepResult) -> EffectStep;
+    fn next(&mut self, last: EffectFeedback) -> EffectOp;
 }
 
-enum EffectStep {
-    Next(Step),
+enum EffectOp {
+    Next(EffectAction),
     Done,   // -> Active
     Abort,  // -> Unloading（论文缺失，需扩展）
 }
 
 type Custom = fn() -> Dynamic; // 宿主副作用闭包；返回的 Dynamic 是 Custom 结果，语义上不是 key 的 Value
 
-enum Step {
+enum EffectAction {
     Provide { key: Key, value: Value },
-    Operate { key: Key, op: String, arg: Value },
+    Call { key: Key, op: String, arg: Value },
     Instantiate { schema: Rc<ComponentSchema> },
-    Custom(Custom),
+    RunCustom(Custom),
 }
 
-enum StepResult {
+enum EffectFeedback {
     Nothing,
     Value(Value),
     Component(ComponentId),
@@ -198,7 +202,7 @@ enum Undo {
     RemoveOwnBinding { component: ComponentId, key: Key },
     RestoreProviderValue { provider: ComponentId, key: Key },
     RetireChild { root: ComponentId },
-    Custom(fn() -> Nil),
+    CustomUndo(fn() -> Nil),
 }
 ```
 
@@ -213,24 +217,24 @@ struct InitEffect {
 enum InitPhase { StartDb, WaitDb, WaitLogin, Done }
 
 impl Effect for InitEffect {
-    fn next(&mut self, last: StepResult) -> EffectStep {
+    fn next(&mut self, last: EffectFeedback) -> EffectOp {
         match self.phase {
             InitPhase::StartDb => {
                 self.phase = InitPhase::WaitDb;
-                EffectStep::Next(Step::Custom(|| start_db()))
+                EffectOp::Next(EffectAction::RunCustom(|| start_db()))
             }
             InitPhase::WaitDb => match last {
-                StepResult::Custom(v) if is_ok(&v) => {
+                EffectFeedback::Custom(v) if is_ok(&v) => {
                     self.phase = InitPhase::WaitLogin;
-                    EffectStep::Next(Step::Custom(|| login()))
+                    EffectOp::Next(EffectAction::RunCustom(|| login()))
                 }
                 _ => {
                     self.phase = InitPhase::Done;
-                    EffectStep::Abort
+                    EffectOp::Abort
                 }
             },
-            InitPhase::WaitLogin => { self.phase = InitPhase::Done; EffectStep::Done },
-            InitPhase::Done => EffectStep::Done,
+            InitPhase::WaitLogin => { self.phase = InitPhase::Done; EffectOp::Done },
+            InitPhase::Done => EffectOp::Done,
         }
     }
 }
@@ -238,14 +242,14 @@ impl Effect for InitEffect {
 
 运行时只保存 `Box<dyn Effect>`；分支、循环、重试、失败都在 `next` 的状态机里表达。
 
-### 2.4 Step 的产出去向
+### 2.4 EffectAction 的产出去向
 
-| Step | 修改哪里 | 逆操作去向 | 结果回喂 |
+| EffectAction | 修改哪里 | 逆操作去向 | 结果回喂 |
 |---|---|---|---|
-| `Provide` | 当前 Component.table | 当前 Component.undo | `StepResult::Nothing` |
-| `Operate` | provider Component.table | 当前 Component.undo | `StepResult::Value(outcome)` |
-| `Instantiate` | Environment.components 插入子 Component（Inactive） | 当前 Component.undo（retire 子树） | `StepResult::Component(child_id)` |
-| `Custom(fn() -> Dynamic)` | 交给 OTP Task/worker 进程独立执行闭包；不是 key 上的操作 | 可选写入当前 Component.undo | 返回 Dynamic，作为 `StepResult::Custom(Dynamic)` 回喂 |
+| `Provide` | 当前 Component.table | 当前 Component.undo | `EffectFeedback::Nothing` |
+| `Call` | provider Component.table | 当前 Component.undo | `EffectFeedback::Value(outcome)` |
+| `Instantiate` | Environment.components 插入子 Component（Inactive） | 当前 Component.undo（retire 子树） | `EffectFeedback::Component(child_id)` |
+| `RunCustom(fn() -> Dynamic)` | 交给 OTP Task/worker 进程独立执行闭包；不是 key 上的操作 | 可选写入当前 Component.undo | 返回 Dynamic，作为 `EffectFeedback::Custom(Dynamic)` 回喂 |
 | `Done` | Loading → Active | 保留 undo/view | 迭代结束 |
 | `Abort` | Loading → Unloading | 执行已有 undo | 迭代结束 |
 
@@ -253,7 +257,7 @@ impl Effect for InitEffect {
 
 论文 iterator 只有 `Just` / `Nothing`，`Nothing` 必然进入 Active；没有运行期探测失败后放弃加载的表示。L-Divert 只覆盖 target view 变化。
 
-扩展 `EffectStep::Abort`：Loading → Unloading，不发布 provides，不进入 Active，执行已累积 undo。
+扩展 `EffectOp::Abort`：Loading → Unloading，不发布 provides，不进入 Active，执行已累积 undo。
 
 ## 3. Gleam + Erlang/OTP 映射
 
@@ -269,7 +273,7 @@ impl Effect for InitEffect {
 | 重启/停止 | supervisor child spec、restart、shutdown timeout |
 | 父子失败传播 | `process.link` |
 | provider 死亡感知 | `process.monitor` + DOWN 消息 |
-| 同步 Operate | `process.call` |
+| 同步 Call | `process.call` |
 | 异步事件 | `process.send` |
 | 定时/超时 | `process.send_after` |
 | provider 注册表 | core actor + ETS 缓存 |
@@ -280,11 +284,11 @@ impl Effect for InitEffect {
 
 ```text
 Core actor（Orchestrator）：持有整个 Env 状态机；处理 Insert / Retire / 激活 / 卸载 / 依赖图 / provider claims / Component DOWN
-Provider Component：Operate 直接进 provider mailbox 串行执行，不经过 Core actor
+Provider Component：Call 直接进 provider mailbox 串行执行，不经过 Core actor
 Custom 闭包：交给 OTP Task/worker 进程独立执行，完成后以 Custom 结果消息回喂调用 Component；它不是 key 上的操作
 ```
 
-内核测试：Env 状态机位于 core actor；Custom 执行器等 OTP 边界可注入 mock，内核语义可在不启动真实副作用进程的情况下确定性测试。Custom 返回的 `Dynamic` 只作为 `StepResult::Custom(Dynamic)` 回喂，不与 key 的 `StepResult::Value(Value)` 混用。
+内核测试：Env 状态机位于 core actor；Custom 执行器等 OTP 边界可注入 mock，内核语义可在不启动真实副作用进程的情况下确定性测试。Custom 返回的 `Dynamic` 只作为 `EffectFeedback::Custom(Dynamic)` 回喂，不与 key 的 `EffectFeedback::Value(Value)` 混用。
 
 `process.call` 等价于：发送带 reply Subject 的消息，然后 current process selective receive 等 reply/DOWN/timeout；只有当前进程阻塞，BEAM 调度器继续运行其他进程。
 
@@ -292,7 +296,7 @@ BEAM 函数是一等值，可放消息/结构；但跨节点需模块已加载�
 
 ## 4. 失败与崩溃语义
 
-- `EffectStep::Abort`：加载期主动失败，走 Unloading，回滚已积累 undo。
+- `EffectOp::Abort`：加载期主动失败，走 Unloading，回滚已积累 undo。
 - 优雅卸载：先停止对外提供，等待依赖者离开，再逆序执行 undo。
 - 意外崩溃：进程内 undo 丢失；OTP 只能通过 monitor/supervisor 通知 DOWN，不能替进程执行清理。
 - 外部副作用清理至少满足一条：
@@ -305,7 +309,7 @@ BEAM 函数是一等值，可放消息/结构；但跨节点需模块已加载�
 
 1. M0：单 actor 跑通：Component actor 状态机、消息协议、`process.call`、supervisor。
 2. M1：生命周期：Inactive/Loading/Active/Unloading、settle、insert/retire、undo 栈。
-3. M2：Effect 协议：Provide/Operate/Instantiate/Custom、Abort 扩展。
+3. M2：Effect 协议：Provide/Call/Instantiate/RunCustom、Abort 扩展。
 4. M3：Environment + registry：依赖图、provider 注册、monitor、EnvState。
 5. M4：动态 Component 树：factory_supervisor、父子 link、卸载顺序、崩溃清理。
-6. M5：类型化能力：typed key contract、Namespace、替换实现测试。
+6. M5：类型化能力：typed key helpers、Namespace、替换实现测试。

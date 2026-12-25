@@ -1,12 +1,11 @@
 //// Pure environment registry, claims, dependency resolution, and scheduling.
 
+import cane/binding.{type Key, type Namespace}
 import cane/component
-import cane/effect.{type ComponentSchema}
-import cane/types.{
-  type ComponentId, type EnvError, type EnvState, type Key, type Lifecycle,
-  type Namespace, InstantiateFailed, LifecycleActive, LifecycleInactive,
-  LifecycleLoading, LifecycleUnloading, Stable, UnknownComponent, UnknownParent,
-  Unstable,
+import cane/effect.{type ComponentId, type ComponentSchema}
+import cane/protocol.{
+  type EnvError, type EnvState, InstantiateFailed, Stable, UnknownComponent,
+  UnknownParent, Unstable,
 }
 import gleam/dict.{type Dict}
 import gleam/int
@@ -14,6 +13,13 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/order
 import gleam/string
+
+pub type Lifecycle {
+  LifecycleInactive
+  LifecycleLoading
+  LifecycleActive
+  LifecycleUnloading
+}
 
 type DependencyProviders =
   Dict(Key, ComponentId)

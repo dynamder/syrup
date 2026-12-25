@@ -1,8 +1,8 @@
 import cane/core
+import cane/protocol
 import cane/runtime/actor as rt
 import cane/runtime/process
 import cane/supervisor
-import cane/types
 import gleam/dynamic
 import gleam/option.{None, Some}
 import gleam/otp/actor
@@ -60,7 +60,7 @@ pub fn core_supervisor_baseline_test() -> Nil {
   assert outcome.value == 1
   let assert Ok(settled) = core.settle(supervised.core)
   assert settled.errors == []
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
   let assert Ok(found) = core.lookup(supervised.core, outcome.value, "k")
   let assert Some(value) = found.value
   assert support.decode_string(value) == Ok("ok")

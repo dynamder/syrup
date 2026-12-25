@@ -1,11 +1,10 @@
+import cane/binding.{type Value}
 import cane/core
-import cane/custom
 import cane/effect as eff
+import cane/protocol
 import cane/runtime/actor as rt
 import cane/runtime/process
-import cane/step_result as sr
 import cane/supervisor
-import cane/types
 import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -20,16 +19,16 @@ fn instantiate_then_provide(
   value: Dynamic,
 ) -> eff.Effect {
   let after =
-    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       case last {
-        sr.Component(child_id) -> {
+        eff.Component(child_id) -> {
           process.send(report, #(tag, child_id))
           #(eff.Next(eff.Provide(key, value)), support.done())
         }
         _ -> #(eff.Abort, support.done())
       }
     })
-  eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+  eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
     #(eff.Next(eff.Instantiate(child)), after)
   })
 }
@@ -98,7 +97,7 @@ fn assert_string_lookup(
 
 fn assert_unknown(handle: core.CoreHandle, caller: Int, key: String) -> Nil {
   let assert Error(error) = core.lookup(handle, caller, key)
-  assert error == types.CoreEnvError(types.UnknownComponent(caller))
+  assert error == protocol.CoreEnvError(protocol.UnknownComponent(caller))
 }
 
 type CallerMessage {
@@ -160,20 +159,20 @@ fn parent_gate_effect(
   gate_report: process.ActorRef(process.ActorRef(Nil)),
 ) -> eff.Effect {
   let after_custom =
-    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       #(eff.Abort, support.done())
     })
   let after =
-    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       case last {
-        sr.Component(child_id) -> {
+        eff.Component(child_id) -> {
           process.send(report, #("child", child_id))
-          #(eff.Next(eff.Custom(blocking_run(gate_report))), after_custom)
+          #(eff.Next(eff.RunCustom(blocking_run(gate_report))), after_custom)
         }
         _ -> #(eff.Abort, support.done())
       }
     })
-  eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+  eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
     #(eff.Next(eff.Instantiate(child)), after)
   })
 }
@@ -184,20 +183,20 @@ fn parent_panic_effect(
   gate_report: process.ActorRef(process.ActorRef(Nil)),
 ) -> eff.Effect {
   let after_custom =
-    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       panic as "parent-boom"
     })
   let after =
-    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       case last {
-        sr.Component(child_id) -> {
+        eff.Component(child_id) -> {
           process.send(report, #("child", child_id))
-          #(eff.Next(eff.Custom(blocking_run(gate_report))), after_custom)
+          #(eff.Next(eff.RunCustom(blocking_run(gate_report))), after_custom)
         }
         _ -> #(eff.Abort, support.done())
       }
     })
-  eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+  eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
     #(eff.Next(eff.Instantiate(child)), after)
   })
 }
@@ -206,7 +205,7 @@ fn started_async(
   core_handle: core.CoreHandle,
   schema: eff.ComponentSchema,
   done: process.ActorRef(
-    Result(types.Outcome(types.ComponentId), types.CoreError),
+    Result(protocol.Outcome(eff.ComponentId), protocol.CoreError),
   ),
 ) -> Nil {
   let caller = start_caller()
@@ -256,7 +255,7 @@ pub fn instantiate_builds_tree_and_lookup_test() -> Nil {
   assert_string_lookup(handle, observer_id, "child", "c")
   assert_string_lookup(handle, observer_id, "grand", "g")
   let assert Ok(settled) = core.settle(handle)
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
   assert settled.errors == []
 
   let assert Ok(obs_retired) = core.retire(handle, observer_id)
@@ -264,7 +263,7 @@ pub fn instantiate_builds_tree_and_lookup_test() -> Nil {
   let assert Ok(parent_retired) = core.retire(handle, parent_id)
   assert parent_retired.errors == []
   let assert Ok(cleaned) = core.settle(handle)
-  assert cleaned.value == types.Stable
+  assert cleaned.value == protocol.Stable
   assert cleaned.errors == []
 }
 
@@ -276,7 +275,7 @@ pub fn retire_child_then_parent_cleanup_is_idempotent_test() -> Nil {
   let assert Ok(child_retired) = core.retire(handle, child_id)
   assert child_retired.errors == []
   let assert Ok(settled) = core.settle(handle)
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
   assert settled.errors == []
   assert_unknown(handle, child_id, "child")
   assert_unknown(handle, grand_id, "grand")
@@ -285,7 +284,7 @@ pub fn retire_child_then_parent_cleanup_is_idempotent_test() -> Nil {
   let assert Ok(parent_retired) = core.retire(handle, parent_id)
   assert parent_retired.errors == []
   let assert Ok(cleaned) = core.settle(handle)
-  assert cleaned.value == types.Stable
+  assert cleaned.value == protocol.Stable
   assert cleaned.errors == []
   assert_unknown(handle, parent_id, "parent")
 }
@@ -298,7 +297,7 @@ pub fn retire_parent_tears_down_full_subtree_test() -> Nil {
   let assert Ok(retired) = core.retire(handle, parent_id)
   assert retired.errors == []
   let assert Ok(settled) = core.settle(handle)
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
   assert settled.errors == []
   assert_unknown(handle, parent_id, "parent")
   assert_unknown(handle, child_id, "child")
@@ -347,7 +346,7 @@ pub fn parent_abort_retires_subtree_and_dependent_test() -> Nil {
   assert parent_lookup.value == None
   assert parent_lookup.errors == []
   let assert Ok(settled) = core.settle(handle)
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
   assert settled.errors == []
 
   let assert Ok(parent_retired) = core.retire(handle, parent_id)
@@ -355,7 +354,7 @@ pub fn parent_abort_retires_subtree_and_dependent_test() -> Nil {
   let assert Ok(obs_retired) = core.retire(handle, observer_id)
   assert obs_retired.errors == []
   let assert Ok(cleaned) = core.settle(handle)
-  assert cleaned.value == types.Stable
+  assert cleaned.value == protocol.Stable
   assert cleaned.errors == []
 }
 
@@ -367,7 +366,7 @@ pub fn parent_crash_cleans_subtree_and_dependents_test() -> Nil {
   let observer =
     eff.schema("observer", ["child", "grand"], [], fn() -> eff.Effect {
       support.custom_then_done_effect(fn() -> Dynamic {
-        custom.register_undo(fn() -> Nil {
+        eff.register_undo(fn() -> Nil {
           process.send(events, "observer-undone")
         })
         process.send(events, "observer-started")
@@ -394,15 +393,15 @@ pub fn parent_crash_cleans_subtree_and_dependents_test() -> Nil {
   let assert Ok(result) = process.receive(done, 5000)
   let assert Ok(outcome) = result
   let parent_id = outcome.value
-  assert list.any(outcome.errors, fn(error: types.EnvError) -> Bool {
+  assert list.any(outcome.errors, fn(error: protocol.EnvError) -> Bool {
     case error {
-      types.ComponentCrashed(id, _) -> id == parent_id
+      protocol.ComponentCrashed(id, _) -> id == parent_id
       _ -> False
     }
   })
-  assert !list.any(outcome.errors, fn(error: types.EnvError) -> Bool {
+  assert !list.any(outcome.errors, fn(error: protocol.EnvError) -> Bool {
     case error {
-      types.ComponentCrashed(id, _) -> id == observer_id
+      protocol.ComponentCrashed(id, _) -> id == observer_id
       _ -> False
     }
   })
@@ -413,7 +412,7 @@ pub fn parent_crash_cleans_subtree_and_dependents_test() -> Nil {
   let assert Ok(observer_lookup) = core.lookup(handle, observer_id, "child")
   assert observer_lookup.value == None
   let assert Ok(settled) = core.settle(handle)
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
   assert settled.errors == []
 
   let fresh =
@@ -426,7 +425,7 @@ pub fn parent_crash_cleans_subtree_and_dependents_test() -> Nil {
   let assert Ok(fresh_retired) = core.retire(handle, fresh_out.value)
   assert fresh_retired.errors == []
   let assert Ok(cleaned) = core.settle(handle)
-  assert cleaned.value == types.Stable
+  assert cleaned.value == protocol.Stable
   assert cleaned.errors == []
 }
 
@@ -441,19 +440,19 @@ pub fn child_crash_propagates_to_parent_test() -> Nil {
     dynamic.nil()
   }
   let child_after =
-    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       panic as "child-boom"
     })
   let child =
     eff.schema("child", [], [], fn() -> eff.Effect {
-      eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
-        #(eff.Next(eff.Custom(child_run)), child_after)
+      eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
+        #(eff.Next(eff.RunCustom(child_run)), child_after)
       })
     })
   let parent_after =
-    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       case last {
-        sr.Component(child_id) -> {
+        eff.Component(child_id) -> {
           process.send(report, #("child", child_id))
           #(eff.Done, support.done())
         }
@@ -462,7 +461,7 @@ pub fn child_crash_propagates_to_parent_test() -> Nil {
     })
   let parent =
     eff.schema("parent", [], [], fn() -> eff.Effect {
-      eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+      eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
         #(eff.Next(eff.Instantiate(child)), parent_after)
       })
     })
@@ -476,9 +475,9 @@ pub fn child_crash_propagates_to_parent_test() -> Nil {
   let assert Ok(result) = process.receive(done, 5000)
   let assert Ok(outcome) = result
   let parent_id = outcome.value
-  assert list.any(outcome.errors, fn(error: types.EnvError) -> Bool {
+  assert list.any(outcome.errors, fn(error: protocol.EnvError) -> Bool {
     case error {
-      types.ComponentCrashed(id, _) -> id == child_id
+      protocol.ComponentCrashed(id, _) -> id == child_id
       _ -> False
     }
   })
@@ -486,13 +485,13 @@ pub fn child_crash_propagates_to_parent_test() -> Nil {
   let assert Ok(settled) = core.settle(handle)
   let errors =
     list.append(list.append(outcome.errors, poll_errors), settled.errors)
-  assert list.any(errors, fn(error: types.EnvError) -> Bool {
+  assert list.any(errors, fn(error: protocol.EnvError) -> Bool {
     case error {
-      types.ComponentCrashed(id, _) -> id == parent_id
+      protocol.ComponentCrashed(id, _) -> id == parent_id
       _ -> False
     }
   })
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
   assert_unknown(handle, parent_id, "parent")
   assert_unknown(handle, child_id, "child")
 
@@ -507,7 +506,7 @@ fn await_removed(
   handle: core.CoreHandle,
   caller: Int,
   key: String,
-) -> List(types.EnvError) {
+) -> List(protocol.EnvError) {
   let delay = process.new_ref()
   await_removed_loop(handle, caller, key, delay, 100, [])
 }
@@ -518,8 +517,8 @@ fn await_removed_loop(
   key: String,
   delay: process.ActorRef(Nil),
   attempts: Int,
-  errors: List(types.EnvError),
-) -> List(types.EnvError) {
+  errors: List(protocol.EnvError),
+) -> List(protocol.EnvError) {
   case attempts <= 0 {
     True -> errors
     False ->
@@ -576,13 +575,13 @@ pub fn replace_preserves_parent_and_retires_with_parent_test() -> Nil {
   assert replacement_id != child_id
   assert_string_lookup(handle, replacement_id, "childkey", "c2")
   let assert Ok(settled) = core.settle(handle)
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
   assert settled.errors == []
 
   let assert Ok(parent_retired) = core.retire(handle, parent_id)
   assert parent_retired.errors == []
   let assert Ok(cleaned) = core.settle(handle)
-  assert cleaned.value == types.Stable
+  assert cleaned.value == protocol.Stable
   assert cleaned.errors == []
   assert_unknown(handle, parent_id, "parentkey")
   assert_unknown(handle, replacement_id, "childkey")
@@ -591,8 +590,8 @@ pub fn replace_preserves_parent_and_retires_with_parent_test() -> Nil {
 pub fn supervisor_stop_terminates_components_test() -> Nil {
   let assert Ok(supervised) = supervisor.start()
   let observed = process.new_ref()
-  let capture = fn(_arg: Dynamic, current: Option(types.Value)) -> Result(
-    #(types.Value, types.Value),
+  let capture = fn(_arg: Dynamic, current: Option(Value)) -> Result(
+    #(Value, Value),
     String,
   ) {
     let owned = process.new_ref()
@@ -612,7 +611,7 @@ pub fn supervisor_stop_terminates_components_test() -> Nil {
   assert provider_out.errors == []
   let caller =
     eff.schema("caller", ["k"], [], fn() -> eff.Effect {
-      support.once(eff.Operate(key: "k", op: "capture", arg: dynamic.nil()))
+      support.once(eff.Call(key: "k", op: "capture", arg: dynamic.nil()))
     })
   let assert Ok(caller_out) = core.insert(supervised.core, None, caller)
   assert caller_out.errors == []
@@ -667,7 +666,7 @@ pub fn inserted_child_under_parent_removed_on_parent_retire_test() -> Nil {
   let assert Ok(retired) = core.retire(handle, parent_id)
   assert retired.errors == []
   let assert Ok(settled) = core.settle(handle)
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
   assert settled.errors == []
   assert_unknown(handle, parent_id, "parent")
   assert_unknown(handle, child_id, "child")
@@ -677,7 +676,7 @@ pub fn inserted_child_under_parent_removed_on_parent_retire_test() -> Nil {
   let assert Ok(other_retired) = core.retire(handle, other_id)
   assert other_retired.errors == []
   let assert Ok(cleaned) = core.settle(handle)
-  assert cleaned.value == types.Stable
+  assert cleaned.value == protocol.Stable
   assert cleaned.errors == []
 }
 
@@ -719,7 +718,7 @@ pub fn parent_view_change_unload_retires_attached_descendants_test() -> Nil {
   let assert Ok(dep_retired) = core.retire(handle, dep_id)
   assert dep_retired.errors == []
   let assert Ok(settled) = core.settle(handle)
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
   assert settled.errors == []
   assert_unknown(handle, dep_id, "dep")
   assert_unknown(handle, child_id, "child")
@@ -734,6 +733,6 @@ pub fn parent_view_change_unload_retires_attached_descendants_test() -> Nil {
   let assert Ok(unrelated_retired) = core.retire(handle, unrelated_id)
   assert unrelated_retired.errors == []
   let assert Ok(cleaned) = core.settle(handle)
-  assert cleaned.value == types.Stable
+  assert cleaned.value == protocol.Stable
   assert cleaned.errors == []
 }

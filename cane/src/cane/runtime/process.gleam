@@ -4,7 +4,6 @@
 //// declarations stay confined to `runtime/ffi`.
 
 import cane/runtime/ffi
-import cane/types
 import gleam/dynamic.{type Dynamic}
 
 /// Opaque mailbox reference produced by `new_ref` or returned by an actor.
@@ -21,6 +20,9 @@ pub opaque type Pid {
 pub opaque type MonitorRef {
   MonitorRef(ffi.MonitorRef)
 }
+
+pub type CustomResult =
+  Result(#(Dynamic, List(fn() -> Nil)), #(String, List(fn() -> Nil)))
 
 pub fn new_ref() -> ActorRef(message) {
   ActorRef(ffi.new_subject())
@@ -98,7 +100,7 @@ pub fn subject_pid(ref: ActorRef(message)) -> Pid {
 
 pub fn spawn_custom(
   run: fn() -> Dynamic,
-  deliver: fn(types.CustomResult) -> Nil,
+  deliver: fn(CustomResult) -> Nil,
 ) -> Nil {
   ffi.spawn_custom(run, deliver)
 }

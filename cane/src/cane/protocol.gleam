@@ -1,21 +1,51 @@
-//// Actor message protocol shared by core and component processes.
+//// Actor message protocol and cross-layer result/error vocabulary.
 
-import cane/effect.{type ComponentSchema}
+import cane/binding.{type Key, type Value}
+import cane/effect.{type ComponentId, type ComponentSchema}
 import cane/runtime/process
-import cane/types.{
-  type ComponentId, type CoreError, type CustomResult, type EnvError,
-  type EnvState, type Key, type Outcome, type Value,
-}
 import gleam/dict.{type Dict}
 import gleam/option.{type Option}
 
-pub const call_timeout_ms = 5000
+pub const request_timeout_ms = 5000
 
-pub const operate_timeout_ms = 1000
+pub const call_timeout_ms = 1000
 
 pub const timeout_reason = "timeout"
 
-pub type OperateResult =
+pub type EnvState {
+  Stable
+  Unstable
+}
+
+pub type EnvError {
+  UnknownComponent(component: ComponentId)
+  UnknownParent(parent: ComponentId)
+  CustomFailed(component: ComponentId, reason: String)
+  UndeclaredProvide(component: ComponentId, key: Key)
+  DuplicateProvide(component: ComponentId, key: Key)
+  UndoProviderMissing(provider: ComponentId, key: Key)
+  UndoFailed(component: ComponentId, reason: String)
+  CallProviderMissing(component: ComponentId, key: Key)
+  CallFailed(component: ComponentId, key: Key, reason: String)
+  CoreUnavailable(component: ComponentId, reason: String)
+  InstantiateFailed(
+    parent: ComponentId,
+    child: Option(ComponentId),
+    reason: String,
+  )
+  ComponentCrashed(component: ComponentId, reason: String)
+}
+
+pub type CoreError {
+  CoreEnvError(error: EnvError)
+  CoreComponentStartFailed(component: ComponentId, reason: String)
+}
+
+pub type Outcome(a) {
+  Outcome(value: a, errors: List(EnvError))
+}
+
+pub type CallResult =
   Result(#(Option(Value), Value), String)
 
 pub type CoreMessage {
@@ -72,17 +102,12 @@ pub type ComponentMessage {
   ContinueUnload
   ResolveKey(key: Key)
   ReadBinding(key: Key)
-  Operate(
-    reply: process.ActorRef(OperateResult),
-    key: Key,
-    op: String,
-    arg: Value,
-  )
+  Call(reply: process.ActorRef(CallResult), key: Key, op: String, arg: Value)
   RestoreBinding(
     reply: process.ActorRef(Result(Nil, String)),
     key: Key,
     previous: Option(Value),
   )
-  CustomFinished(result: CustomResult)
+  CustomFinished(result: process.CustomResult)
   Stop
 }

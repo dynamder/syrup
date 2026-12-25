@@ -1,10 +1,9 @@
+import cane/binding.{type KeySchema, type Value, default_namespace, key_schema}
 import cane/core
 import cane/effect as eff
 import cane/env
-import cane/key
+import cane/protocol
 import cane/runtime/process
-import cane/step_result as sr
-import cane/types
 import gleam/dict
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -26,17 +25,14 @@ fn int_decoder(data: dynamic.Dynamic) -> Result(Int, String) {
   }
 }
 
-fn provider_schema(
-  contract: key.KeyContract(a),
-  value: a,
-) -> eff.ComponentSchema {
-  key.schema(
-    contract,
-    "provider-" <> key.namespace_of(contract) <> "-" <> key.key_of(contract),
+fn provider_schema(schema: KeySchema, value: a) -> eff.ComponentSchema {
+  eff.schema_for(
+    schema,
+    "provider-" <> schema.namespace <> "-" <> schema.name,
     [],
     fn() -> eff.Effect {
-      eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
-        #(eff.Next(key.provide(contract, value)), support.done())
+      eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
+        #(eff.Next(eff.provide(schema, value)), support.done())
       })
     },
   )
@@ -53,21 +49,21 @@ fn lookup_text(
   handle: core.CoreHandle,
   caller: Int,
   key_name: String,
-  contract: key.KeyContract(String),
+  decoder: fn(Value) -> Result(String, String),
 ) -> String {
   let assert Ok(outcome) = core.lookup(handle, caller, key_name)
   assert outcome.errors == []
   let assert Some(value) = outcome.value
-  let assert Ok(text) = key.decode(contract, value)
+  let assert Ok(text) = decoder(value)
   text
 }
 
 fn read_handler(
   report: process.ActorRef(String),
   tag: String,
-) -> types.OperationHandler {
-  fn(_arg: dynamic.Dynamic, current: Option(types.Value)) -> Result(
-    #(types.Value, types.Value),
+) -> eff.OperationHandler {
+  fn(_arg: dynamic.Dynamic, current: Option(Value)) -> Result(
+    #(Value, Value),
     String,
   ) {
     process.send(report, tag)
@@ -79,72 +75,66 @@ fn read_handler(
 }
 
 fn service_schema(
-  contract: key.KeyContract(String),
+  schema: KeySchema,
   value: String,
   report: process.ActorRef(String),
 ) -> eff.ComponentSchema {
-  key.schema(contract, "service-" <> value, [], fn() -> eff.Effect {
-    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
-      #(eff.Next(key.provide(contract, value)), support.done())
+  eff.schema_for(schema, "service-" <> value, [], fn() -> eff.Effect {
+    eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
+      #(eff.Next(eff.provide(schema, value)), support.done())
     })
   })
-  |> eff.with_operation(
-    key.key_of(contract),
-    "get",
-    read_handler(report, value),
-  )
+  |> eff.with_operation(schema.name, "get", read_handler(report, value))
 }
 
 fn observer_schema(
-  service: key.KeyContract(String),
-  observed: key.KeyContract(String),
+  service: KeySchema,
+  observed: KeySchema,
 ) -> eff.ComponentSchema {
   let after =
-    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
-      case key.decode_outcome(service, last) {
-        Ok(text) -> #(eff.Next(key.provide(observed, text)), support.done())
+    eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
+      case eff.decode_outcome(string_decoder, last) {
+        Ok(text) -> #(eff.Next(eff.provide(observed, text)), support.done())
         Error(_) -> #(eff.Abort, support.done())
       }
     })
-  key.schema(observed, "observer", [key.key_of(service)], fn() -> eff.Effect {
-    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
-      #(eff.Next(eff.Operate(key.key_of(service), "get", dynamic.nil())), after)
+  eff.schema_for(observed, "observer", [service.name], fn() -> eff.Effect {
+    eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
+      #(eff.Next(eff.Call(service.name, "get", dynamic.nil())), after)
     })
   })
 }
 
 pub fn typed_contract_roundtrip_and_outcome_decode_test() -> Nil {
-  let limit = key.contract("metrics", "limit", ["read", "write"], int_decoder)
-  assert key.key_of(limit) == "limit"
-  assert key.namespace_of(limit) == "metrics"
-  assert key.schema_of(limit)
-    == types.KeySchema(name: "limit", ops: ["read", "write"])
-  case key.provide(limit, 42) {
+  let limit = key_schema("metrics", "limit", ["read", "write"])
+  assert limit.namespace == "metrics"
+  assert limit.name == "limit"
+  assert limit.ops == ["read", "write"]
+  case eff.provide(limit, 42) {
     eff.Provide(provided_key, encoded) -> {
       assert provided_key == "limit"
-      assert key.decode(limit, encoded) == Ok(42)
-      assert key.decode_outcome(limit, sr.Value(encoded)) == Ok(42)
-      assert key.decode_outcome(limit, sr.Custom(encoded))
-        == Error("custom result is not a key value")
-      assert key.decode_outcome(limit, sr.Component(7))
-        == Error("component result is not a key value")
-      assert key.decode_outcome(limit, sr.Nothing)
-        == Error("missing step result")
+      assert int_decoder(encoded) == Ok(42)
+      assert eff.decode_outcome(int_decoder, eff.Value(encoded)) == Ok(42)
+      assert eff.decode_outcome(int_decoder, eff.Custom(encoded))
+        == Error("custom feedback is not a key value")
+      assert eff.decode_outcome(int_decoder, eff.Component(7))
+        == Error("component feedback is not a key value")
+      assert eff.decode_outcome(int_decoder, eff.Nothing)
+        == Error("missing effect feedback")
     }
-    _ -> panic as "expected provide step"
+    _ -> panic as "expected provide action"
   }
-  let fallback = key.default_contract("limit", [], int_decoder)
-  assert key.namespace_of(fallback) == types.default_namespace
-  assert key.decode(fallback, dynamic.string("not-int"))
-    == Error("expected int")
+  let fallback = key_schema(default_namespace, "limit", [])
+  assert fallback.namespace == default_namespace
+  assert int_decoder(dynamic.string("not-int")) == Error("expected int")
 }
 
 pub fn contract_schema_scopes_namespace_and_provides_test() -> Nil {
-  let limit = key.contract("metrics", "limit", ["read"], int_decoder)
+  let limit = key_schema("metrics", "limit", ["read"])
   let provider =
-    key.schema(limit, "limits", [], fn() -> eff.Effect {
-      eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
-        #(eff.Next(key.provide(limit, 7)), support.done())
+    eff.schema_for(limit, "limits", [], fn() -> eff.Effect {
+      eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
+        #(eff.Next(eff.provide(limit, 7)), support.done())
       })
     })
   assert provider.namespace == "metrics"
@@ -156,13 +146,13 @@ pub fn contract_schema_scopes_namespace_and_provides_test() -> Nil {
   let assert Ok(found) = core.lookup(runtime, provider_id, "limit")
   assert found.errors == []
   let assert Some(value) = found.value
-  assert key.decode(limit, value) == Ok(7)
+  assert int_decoder(value) == Ok(7)
 
-  let default_limit = key.default_contract("limit", [], int_decoder)
+  let default_limit = key_schema(default_namespace, "limit", [])
   let default_provider =
-    key.schema(default_limit, "default-limits", [], fn() -> eff.Effect {
-      eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
-        #(eff.Next(key.provide(default_limit, 9)), support.done())
+    eff.schema_for(default_limit, "default-limits", [], fn() -> eff.Effect {
+      eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
+        #(eff.Next(eff.provide(default_limit, 9)), support.done())
       })
     })
   let assert Ok(default_out) = core.insert(runtime, None, default_provider)
@@ -171,9 +161,9 @@ pub fn contract_schema_scopes_namespace_and_provides_test() -> Nil {
     core.lookup(runtime, default_out.value, "limit")
   assert default_found.errors == []
   let assert Some(default_value) = default_found.value
-  assert key.decode(default_limit, default_value) == Ok(9)
+  assert int_decoder(default_value) == Ok(9)
   let assert Ok(settled) = core.settle(runtime)
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
   assert settled.errors == []
 }
 
@@ -200,7 +190,7 @@ pub fn namespace_env_partition_test() -> Nil {
   assert env.is_published_provider_in(env5, "tenant-b", "k", id_b)
   assert !env.is_published_provider_in(env5, "tenant-b", "k", id_a)
   assert !env.is_published_provider_in(env5, "tenant-a", "k", id_b)
-  assert !env.is_published_provider_in(env5, types.default_namespace, "k", id_a)
+  assert !env.is_published_provider_in(env5, default_namespace, "k", id_a)
   let dep_handle = process.new_ref()
   let dep_schema = dependent_schema("tenant-b", ["k"])
   let #(env6, dep_id) = env.add_component(env5, None, dep_schema, dep_handle)
@@ -210,8 +200,8 @@ pub fn namespace_env_partition_test() -> Nil {
 
 pub fn namespace_isolation_core_test() -> Nil {
   let assert Ok(runtime) = core.start()
-  let contract_a = key.contract("tenant-a", "db", [], string_decoder)
-  let contract_b = key.contract("tenant-b", "db", [], string_decoder)
+  let contract_a = key_schema("tenant-a", "db", [])
+  let contract_b = key_schema("tenant-b", "db", [])
   let assert Ok(out_a) =
     core.insert(runtime, None, provider_schema(contract_a, "A"))
   assert out_a.errors == []
@@ -220,8 +210,8 @@ pub fn namespace_isolation_core_test() -> Nil {
     core.insert(runtime, None, provider_schema(contract_b, "B"))
   assert out_b.errors == []
   let id_b = out_b.value
-  assert lookup_text(runtime, id_a, "db", contract_a) == "A"
-  assert lookup_text(runtime, id_b, "db", contract_b) == "B"
+  assert lookup_text(runtime, id_a, "db", string_decoder) == "A"
+  assert lookup_text(runtime, id_b, "db", string_decoder) == "B"
 
   let assert Ok(dup_out) =
     core.insert(runtime, None, provider_schema(contract_a, "A2"))
@@ -229,7 +219,7 @@ pub fn namespace_isolation_core_test() -> Nil {
   let dup_id = dup_out.value
   let assert Ok(dup_lookup) = core.lookup(runtime, dup_id, "db")
   assert dup_lookup.value == None
-  assert lookup_text(runtime, id_b, "db", contract_b) == "B"
+  assert lookup_text(runtime, id_b, "db", string_decoder) == "B"
 
   let assert Ok(dep_a_out) =
     core.insert(runtime, None, dependent_schema("tenant-a", ["db"]))
@@ -239,25 +229,25 @@ pub fn namespace_isolation_core_test() -> Nil {
     core.insert(runtime, None, dependent_schema("tenant-b", ["db"]))
   assert dep_b_out.errors == []
   let dep_b_id = dep_b_out.value
-  assert lookup_text(runtime, dep_a_id, "db", contract_a) == "A"
-  assert lookup_text(runtime, dep_b_id, "db", contract_b) == "B"
+  assert lookup_text(runtime, dep_a_id, "db", string_decoder) == "A"
+  assert lookup_text(runtime, dep_b_id, "db", string_decoder) == "B"
 
   let assert Ok(retired) = core.retire(runtime, id_a)
   assert retired.errors == []
-  let assert Error(types.CoreEnvError(types.UnknownComponent(removed_a))) =
+  let assert Error(protocol.CoreEnvError(protocol.UnknownComponent(removed_a))) =
     core.lookup(runtime, id_a, "db")
   assert removed_a == id_a
-  assert lookup_text(runtime, dep_a_id, "db", contract_a) == "A2"
-  assert lookup_text(runtime, dep_b_id, "db", contract_b) == "B"
+  assert lookup_text(runtime, dep_a_id, "db", string_decoder) == "A2"
+  assert lookup_text(runtime, dep_b_id, "db", string_decoder) == "B"
   let assert Ok(settled) = core.settle(runtime)
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
 }
 
 pub fn replace_reactivates_dependent_with_new_value_test() -> Nil {
   let assert Ok(runtime) = core.start()
   let reads = process.new_ref()
-  let backend = key.default_contract("backend", ["get"], string_decoder)
-  let observed = key.default_contract("backend_seen", [], string_decoder)
+  let backend = key_schema(default_namespace, "backend", ["get"])
+  let observed = key_schema(default_namespace, "backend_seen", [])
   let assert Ok(provider_out) =
     core.insert(runtime, None, service_schema(backend, "v1", reads))
   assert provider_out.errors == []
@@ -267,7 +257,8 @@ pub fn replace_reactivates_dependent_with_new_value_test() -> Nil {
   assert observer_out.errors == []
   let observer_id = observer_out.value
   assert process.receive(reads, 1000) == Ok("v1")
-  assert lookup_text(runtime, observer_id, "backend_seen", observed) == "v1"
+  assert lookup_text(runtime, observer_id, "backend_seen", string_decoder)
+    == "v1"
 
   let assert Ok(replaced) =
     core.replace(runtime, old_id, service_schema(backend, "v2", reads))
@@ -275,12 +266,13 @@ pub fn replace_reactivates_dependent_with_new_value_test() -> Nil {
   let new_id = replaced.value
   assert new_id != old_id
   assert process.receive(reads, 1000) == Ok("v2")
-  assert lookup_text(runtime, observer_id, "backend_seen", observed) == "v2"
-  let assert Error(types.CoreEnvError(types.UnknownComponent(removed))) =
+  assert lookup_text(runtime, observer_id, "backend_seen", string_decoder)
+    == "v2"
+  let assert Error(protocol.CoreEnvError(protocol.UnknownComponent(removed))) =
     core.lookup(runtime, old_id, "backend")
   assert removed == old_id
-  assert lookup_text(runtime, new_id, "backend", backend) == "v2"
+  assert lookup_text(runtime, new_id, "backend", string_decoder) == "v2"
   let assert Ok(settled) = core.settle(runtime)
-  assert settled.value == types.Stable
+  assert settled.value == protocol.Stable
   assert settled.errors == []
 }

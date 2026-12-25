@@ -1,17 +1,17 @@
 //// Core orchestrator actor owning EnvState, registry, claims, dependency
 //// resolution, and scheduling; it never stores binding values.
 
+import cane/binding.{type Key, type Value}
 import cane/component
-import cane/effect.{type ComponentSchema}
+import cane/effect.{type ComponentId, type ComponentSchema}
 import cane/env
-import cane/protocol
+import cane/protocol.{
+  type CoreError, type EnvError, type EnvState, type Outcome, ComponentCrashed,
+  CoreComponentStartFailed, CoreEnvError, Outcome, Stable, UnknownComponent,
+  Unstable,
+}
 import cane/runtime/actor as rt
 import cane/runtime/process
-import cane/types.{
-  type ComponentId, type CoreError, type EnvError, type EnvState, type Key,
-  type Outcome, type Value, ComponentCrashed, CoreComponentStartFailed,
-  CoreEnvError, Outcome, Stable, UnknownComponent, Unstable,
-}
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -21,7 +21,7 @@ import gleam/otp/supervision
 import gleam/result
 import gleam/string
 
-pub const call_timeout_ms = protocol.call_timeout_ms
+pub const request_timeout_ms = protocol.request_timeout_ms
 
 type InsertReply =
   Result(Outcome(ComponentId), CoreError)
@@ -108,7 +108,7 @@ pub fn start_supervised_child(
       }
     }
   }
-  rt.start_child(call_timeout_ms, init, handle_message, down_to_message)
+  rt.start_child(request_timeout_ms, init, handle_message, down_to_message)
 }
 
 fn call(
@@ -116,7 +116,7 @@ fn call(
   make: fn(process.ActorRef(reply)) -> protocol.CoreMessage,
 ) -> reply {
   case core {
-    CoreHandle(subject) -> process.call(subject, call_timeout_ms, make)
+    CoreHandle(subject) -> process.call(subject, request_timeout_ms, make)
   }
 }
 
