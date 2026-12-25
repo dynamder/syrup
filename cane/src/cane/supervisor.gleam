@@ -18,7 +18,10 @@ pub type SupervisorError {
 
 pub fn start() -> Result(Supervised, SupervisorError) {
   let ready = process.new_ref()
-  let child = supervision.worker(fn() { core.start_supervised_child(ready) })
+  let child =
+    supervision.worker(fn() -> actor.StartResult(Nil) {
+      core.start_supervised_child(ready)
+    })
   let builder =
     static_supervisor.new(static_supervisor.OneForOne)
     |> static_supervisor.add(child)

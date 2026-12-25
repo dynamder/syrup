@@ -9,7 +9,7 @@ import gleam/dict
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import support
 
 fn string_decoder(data: dynamic.Dynamic) -> Result(String, String) {
@@ -34,8 +34,8 @@ fn provider_schema(
     contract,
     "provider-" <> key.namespace_of(contract) <> "-" <> key.key_of(contract),
     [],
-    fn() {
-      eff.Effect(fn(_) {
+    fn() -> eff.Effect {
+      eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
         #(eff.Next(key.provide(contract, value)), support.done())
       })
     },
@@ -62,8 +62,14 @@ fn lookup_text(
   text
 }
 
-fn read_handler(report: process.ActorRef(String), tag: String) {
-  fn(_arg, current) {
+fn read_handler(
+  report: process.ActorRef(String),
+  tag: String,
+) -> types.OperationHandler {
+  fn(_arg: dynamic.Dynamic, current: Option(types.Value)) -> Result(
+    #(types.Value, types.Value),
+    String,
+  ) {
     process.send(report, tag)
     case current {
       Some(value) -> Ok(#(value, value))
@@ -77,8 +83,8 @@ fn service_schema(
   value: String,
   report: process.ActorRef(String),
 ) -> eff.ComponentSchema {
-  key.schema(contract, "service-" <> value, [], fn() {
-    eff.Effect(fn(_) {
+  key.schema(contract, "service-" <> value, [], fn() -> eff.Effect {
+    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       #(eff.Next(key.provide(contract, value)), support.done())
     })
   })
@@ -94,20 +100,20 @@ fn observer_schema(
   observed: key.KeyContract(String),
 ) -> eff.ComponentSchema {
   let after =
-    eff.Effect(fn(last) {
+    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       case key.decode_outcome(service, last) {
         Ok(text) -> #(eff.Next(key.provide(observed, text)), support.done())
         Error(_) -> #(eff.Abort, support.done())
       }
     })
-  key.schema(observed, "observer", [key.key_of(service)], fn() {
-    eff.Effect(fn(_) {
+  key.schema(observed, "observer", [key.key_of(service)], fn() -> eff.Effect {
+    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       #(eff.Next(eff.Operate(key.key_of(service), "get", dynamic.nil())), after)
     })
   })
 }
 
-pub fn typed_contract_roundtrip_and_outcome_decode_test() {
+pub fn typed_contract_roundtrip_and_outcome_decode_test() -> Nil {
   let limit = key.contract("metrics", "limit", ["read", "write"], int_decoder)
   assert key.key_of(limit) == "limit"
   assert key.namespace_of(limit) == "metrics"
@@ -133,11 +139,13 @@ pub fn typed_contract_roundtrip_and_outcome_decode_test() {
     == Error("expected int")
 }
 
-pub fn contract_schema_scopes_namespace_and_provides_test() {
+pub fn contract_schema_scopes_namespace_and_provides_test() -> Nil {
   let limit = key.contract("metrics", "limit", ["read"], int_decoder)
   let provider =
-    key.schema(limit, "limits", [], fn() {
-      eff.Effect(fn(_) { #(eff.Next(key.provide(limit, 7)), support.done()) })
+    key.schema(limit, "limits", [], fn() -> eff.Effect {
+      eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+        #(eff.Next(key.provide(limit, 7)), support.done())
+      })
     })
   assert provider.namespace == "metrics"
   assert provider.provides == ["limit"]
@@ -152,8 +160,8 @@ pub fn contract_schema_scopes_namespace_and_provides_test() {
 
   let default_limit = key.default_contract("limit", [], int_decoder)
   let default_provider =
-    key.schema(default_limit, "default-limits", [], fn() {
-      eff.Effect(fn(_) {
+    key.schema(default_limit, "default-limits", [], fn() -> eff.Effect {
+      eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
         #(eff.Next(key.provide(default_limit, 9)), support.done())
       })
     })
@@ -169,7 +177,7 @@ pub fn contract_schema_scopes_namespace_and_provides_test() {
   assert settled.errors == []
 }
 
-pub fn namespace_env_partition_test() {
+pub fn namespace_env_partition_test() -> Nil {
   let env0 = env.new()
   let handle_a = process.new_ref()
   let handle_b = process.new_ref()
@@ -179,7 +187,7 @@ pub fn namespace_env_partition_test() {
   let #(env2, id_b) = env.add_component(env1, None, schema_b, handle_b)
   let #(env3, actions) = env.plan(env2)
   let starts =
-    list.filter(actions, fn(action) {
+    list.filter(actions, fn(action: env.Action) -> Bool {
       case action {
         env.StartComponent(_, _) -> True
         _ -> False
@@ -200,7 +208,7 @@ pub fn namespace_env_partition_test() {
   assert view == dict.from_list([#("k", id_b)])
 }
 
-pub fn namespace_isolation_core_test() {
+pub fn namespace_isolation_core_test() -> Nil {
   let assert Ok(runtime) = core.start()
   let contract_a = key.contract("tenant-a", "db", [], string_decoder)
   let contract_b = key.contract("tenant-b", "db", [], string_decoder)
@@ -245,7 +253,7 @@ pub fn namespace_isolation_core_test() {
   assert settled.value == types.Stable
 }
 
-pub fn replace_reactivates_dependent_with_new_value_test() {
+pub fn replace_reactivates_dependent_with_new_value_test() -> Nil {
   let assert Ok(runtime) = core.start()
   let reads = process.new_ref()
   let backend = key.default_contract("backend", ["get"], string_decoder)

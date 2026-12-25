@@ -32,16 +32,26 @@ fn handle_echo(
   }
 }
 
-pub fn actor_start_call_and_send_test() {
+pub fn actor_start_call_and_send_test() -> Int {
   let assert Ok(started) =
-    rt.start_with_subject_linked(fn(_subject) { 0 }, handle_echo, None)
+    rt.start_and_link_to(
+      fn(_subject: process.ActorRef(EchoMessage)) -> Int { 0 },
+      handle_echo,
+      None,
+    )
   let handle = started.data
-  let assert 5 = process.call(handle, 1000, fn(reply) { Add(value: 5, reply:) })
+  let assert 5 =
+    process.call(handle, 1000, fn(reply: process.ActorRef(Int)) -> EchoMessage {
+      Add(value: 5, reply:)
+    })
   process.send(handle, Bump(3))
-  let assert 8 = process.call(handle, 1000, fn(reply) { Current(reply:) })
+  let assert 8 =
+    process.call(handle, 1000, fn(reply: process.ActorRef(Int)) -> EchoMessage {
+      Current(reply:)
+    })
 }
 
-pub fn core_supervisor_baseline_test() {
+pub fn core_supervisor_baseline_test() -> Nil {
   let assert Ok(supervised) = supervisor.start()
   let schema =
     support.provides_schema("supervised", [], [#("k", dynamic.string("ok"))])

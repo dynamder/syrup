@@ -84,12 +84,16 @@ fn start_fake_core_with(
   let events = process.new_ref()
   let state = FakeCoreState(events:, replies:, fallback:, instantiate:, retire:)
   let assert Ok(started) =
-    rt.start_with_subject_linked(fn(_) { state }, handle_fake_core, None)
+    rt.start_and_link_to(
+      fn(_: process.ActorRef(protocol.CoreMessage)) -> FakeCoreState { state },
+      handle_fake_core,
+      None,
+    )
   #(started.data, events)
 }
 
 fn done_after_custom() -> eff.Effect {
-  eff.Effect(fn(last) {
+  eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
     case last {
       sr.Custom(_) -> #(eff.Done, support.done())
       _ -> #(eff.Abort, support.done())
@@ -97,22 +101,27 @@ fn done_after_custom() -> eff.Effect {
   })
 }
 
-pub fn component_owns_table_and_transitions_test() {
+pub fn component_owns_table_and_transitions_test() -> Result(
+  protocol.CoreMessage,
+  Nil,
+) {
   let #(core, events) = start_fake_core([], Ok(dict.new()))
   let started = process.new_ref()
-  let run = fn() {
+  let run = fn() -> dynamic.Dynamic {
     let gate = process.new_ref()
     process.send(started, gate)
     let _ = process.receive(gate, 5000)
     dynamic.string("released")
   }
   let gated =
-    eff.Effect(fn(_) { #(eff.Next(eff.Custom(run)), done_after_custom()) })
+    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+      #(eff.Next(eff.Custom(run)), done_after_custom())
+    })
   let effect =
-    eff.Effect(fn(_) {
+    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       #(eff.Next(eff.Provide("k", dynamic.string("hidden"))), gated)
     })
-  let schema = eff.schema("owner", [], ["k"], fn() { effect })
+  let schema = eff.schema("owner", [], ["k"], fn() -> eff.Effect { effect })
   let handle = support.start_component(1, schema, core)
 
   component.send(handle, protocol.StartLoad(dict.new()))
@@ -153,19 +162,24 @@ pub fn component_owns_table_and_transitions_test() {
     process.receive(events, 1000)
 }
 
-pub fn component_loading_lands_custom_then_stops_test() {
+pub fn component_loading_lands_custom_then_stops_test() -> Result(
+  protocol.CoreMessage,
+  Nil,
+) {
   let #(core, events) = start_fake_core([], Ok(dict.new()))
   let started = process.new_ref()
   let compensation = process.new_ref()
-  let run = fn() {
+  let run = fn() -> dynamic.Dynamic {
     let gate = process.new_ref()
     process.send(started, gate)
     let _ = process.receive(gate, 5000)
-    custom.register_undo(fn() { process.send(compensation, "compensated") })
+    custom.register_undo(fn() -> Nil {
+      process.send(compensation, "compensated")
+    })
     dynamic.string("landed")
   }
   let after_custom =
-    eff.Effect(fn(last) {
+    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       case last {
         sr.Custom(_) -> #(
           eff.Next(eff.Provide("second", dynamic.string("no"))),
@@ -175,12 +189,15 @@ pub fn component_loading_lands_custom_then_stops_test() {
       }
     })
   let custom_step =
-    eff.Effect(fn(_) { #(eff.Next(eff.Custom(run)), after_custom) })
+    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+      #(eff.Next(eff.Custom(run)), after_custom)
+    })
   let effect =
-    eff.Effect(fn(_) {
+    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       #(eff.Next(eff.Provide("k", dynamic.string("hidden"))), custom_step)
     })
-  let schema = eff.schema("diverter", [], ["k", "second"], fn() { effect })
+  let schema =
+    eff.schema("diverter", [], ["k", "second"], fn() -> eff.Effect { effect })
   let handle = support.start_component(2, schema, core)
 
   component.send(handle, protocol.StartLoad(dict.new()))
@@ -208,19 +225,20 @@ pub fn component_loading_lands_custom_then_stops_test() {
     process.receive(events, 1000)
 }
 
-pub fn loading_boundary_stops_on_view_change_test() {
+pub fn loading_boundary_stops_on_view_change_test() -> Nil {
   let initial = dict.from_list([#("db", 1)])
   let changed = dict.from_list([#("db", 2)])
   let #(core, events) = start_fake_core([Ok(initial), Ok(changed)], Ok(changed))
   let second =
-    eff.Effect(fn(_) {
+    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       #(eff.Next(eff.Provide("b", dynamic.string("two"))), support.done())
     })
   let first =
-    eff.Effect(fn(_) {
+    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       #(eff.Next(eff.Provide("a", dynamic.string("one"))), second)
     })
-  let schema = eff.schema("pipeline", ["db"], ["a", "b"], fn() { first })
+  let schema =
+    eff.schema("pipeline", ["db"], ["a", "b"], fn() -> eff.Effect { first })
   let handle = support.start_component(3, schema, core)
   component.send(handle, protocol.StartLoad(initial))
 
@@ -264,11 +282,15 @@ fn start_dying_core() -> process.ActorRef(protocol.CoreMessage) {
   let events = process.new_ref()
   let state = DyingCoreState(events)
   let assert Ok(started) =
-    rt.start_with_subject_linked(fn(_) { state }, handle_dying_core, None)
+    rt.start_and_link_to(
+      fn(_: process.ActorRef(protocol.CoreMessage)) -> DyingCoreState { state },
+      handle_dying_core,
+      None,
+    )
   started.data
 }
 
-pub fn component_core_query_failures_unload_without_crashing_test() {
+pub fn component_core_query_failures_unload_without_crashing_test() -> Nil {
   let #(core, events) = start_fake_core([Error(Nil)], Ok(dict.new()))
   let schema = support.schema_done("viewer", [], [])
   let handle = support.start_component(4, schema, core)
@@ -298,18 +320,23 @@ pub fn component_core_query_failures_unload_without_crashing_test() {
 
 fn instantiate_effect(child: eff.ComponentSchema) -> eff.Effect {
   let after =
-    eff.Effect(fn(last) {
+    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       case last {
         sr.Component(_) -> #(eff.Done, support.done())
         _ -> #(eff.Abort, support.done())
       }
     })
-  eff.Effect(fn(_) { #(eff.Next(eff.Instantiate(child)), after) })
+  eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    #(eff.Next(eff.Instantiate(child)), after)
+  })
 }
 
-pub fn instantiate_failure_keeps_parent_and_child_attribution_test() {
+pub fn instantiate_failure_keeps_parent_and_child_attribution_test() -> Nil {
   let child = support.schema_done("child", [], [])
-  let schema = eff.schema("parent", [], [], fn() { instantiate_effect(child) })
+  let schema =
+    eff.schema("parent", [], [], fn() -> eff.Effect {
+      instantiate_effect(child)
+    })
   let #(core, events) =
     start_fake_core_with(
       Error(types.CoreComponentStartFailed(7, "factory failed")),
@@ -349,9 +376,12 @@ pub fn instantiate_failure_keeps_parent_and_child_attribution_test() {
     )
 }
 
-pub fn retire_child_undo_reports_core_unavailable_test() {
+pub fn retire_child_undo_reports_core_unavailable_test() -> Nil {
   let child = support.schema_done("child", [], [])
-  let schema = eff.schema("parent", [], [], fn() { instantiate_effect(child) })
+  let schema =
+    eff.schema("parent", [], [], fn() -> eff.Effect {
+      instantiate_effect(child)
+    })
   let #(core, events) =
     start_fake_core_with(Ok(7), RetireReply, [], Ok(dict.new()))
   let handle = support.start_component(8, schema, core)

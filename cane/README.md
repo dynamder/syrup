@@ -24,14 +24,18 @@ Cane is a Gleam component runtime built on a layered lifecycle state machine and
 import cane/core
 import cane/effect as eff
 import cane/key
+import cane/step_result as sr
+import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/option.{None, Some}
 
 fn done() -> eff.Effect {
-  eff.Effect(fn(_) { #(eff.Done, done()) })
+  eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    #(eff.Done, done())
+  })
 }
 
-fn decode_string(value) -> Result(String, String) {
+fn decode_string(value: Dynamic) -> Result(String, String) {
   case decode.run(value, decode.string) {
     Ok(text) -> Ok(text)
     Error(_) -> Error("expected string")
@@ -43,8 +47,8 @@ pub fn main() -> Nil {
   let greeting = key.default_contract("greeting", ["get"], decode_string)
 
   let provider =
-    key.schema(greeting, "greeter", [], fn() {
-      eff.Effect(fn(_) {
+    key.schema(greeting, "greeter", [], fn() -> eff.Effect {
+      eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
         #(eff.Next(key.provide(greeting, "hello")), done())
       })
     })

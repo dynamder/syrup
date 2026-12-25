@@ -8,7 +8,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import support
 
-pub fn conflicting_provider_waits_then_activates_test() {
+pub fn conflicting_provider_waits_then_activates_test() -> Nil {
   let assert Ok(handle) = core.start()
   let first =
     support.provides_schema("first", [], [#("k", dynamic.string("one"))])
@@ -39,7 +39,7 @@ pub fn conflicting_provider_waits_then_activates_test() {
   assert settled.value == types.Stable
 }
 
-pub fn retired_inactive_is_removed_test() {
+pub fn retired_inactive_is_removed_test() -> Nil {
   let assert Ok(handle) = core.start()
   let schema = support.schema_done("waiting", ["missing"], [])
   let assert Ok(outcome) = core.insert(handle, None, schema)
@@ -58,7 +58,7 @@ pub fn retired_inactive_is_removed_test() {
   assert error == types.CoreEnvError(types.UnknownComponent(id))
 }
 
-pub fn provider_view_change_stops_loading_and_active_test() {
+pub fn provider_view_change_stops_loading_and_active_test() -> Nil {
   let env0 = env.new()
   let provider_handle = process.new_ref()
   let loading_handle = process.new_ref()
@@ -108,7 +108,7 @@ pub fn provider_view_change_stops_loading_and_active_test() {
   assert replacement_view == dict.from_list([#("k", replacement)])
   let #(_, actions) = env.plan(env12)
   let stops =
-    list.filter(actions, fn(action) {
+    list.filter(actions, fn(action: env.Action) -> Bool {
       case action {
         env.StopComponent(_) -> True
         _ -> False
@@ -117,7 +117,7 @@ pub fn provider_view_change_stops_loading_and_active_test() {
   assert list.length(stops) == 2
 }
 
-pub fn published_provider_tracks_active_provider_test() {
+pub fn published_provider_tracks_active_provider_test() -> Nil {
   let env0 = env.new()
   let provider_handle = process.new_ref()
   let replacement_handle = process.new_ref()
@@ -178,7 +178,7 @@ pub fn published_provider_tracks_active_provider_test() {
   )
 }
 
-pub fn lookup_invalidation_only_touches_involved_components_test() {
+pub fn lookup_invalidation_only_touches_involved_components_test() -> Nil {
   assert !env.lookup_touched(3, 1, Some(2))
   assert env.lookup_touched(2, 1, Some(2))
   assert env.lookup_touched(1, 1, Some(2))
@@ -186,7 +186,10 @@ pub fn lookup_invalidation_only_touches_involved_components_test() {
   assert !env.lookup_touched(2, 1, None)
 }
 
-pub fn retired_active_provider_is_not_published_test() {
+pub fn retired_active_provider_is_not_published_test() -> Result(
+  dict.Dict(String, Int),
+  Nil,
+) {
   let env0 = env.new()
   let provider_handle = process.new_ref()
   let #(env1, provider) =
@@ -223,7 +226,7 @@ pub fn retired_active_provider_is_not_published_test() {
   let assert Error(Nil) = env.target_view(env5, dependent)
 }
 
-pub fn instantiate_parent_requires_serving_state_test() {
+pub fn instantiate_parent_requires_serving_state_test() -> Nil {
   let env0 = env.new()
   let handle = process.new_ref()
   let assert Error(types.InstantiateFailed(9, None, _)) =
@@ -249,7 +252,7 @@ pub fn instantiate_parent_requires_serving_state_test() {
   assert rejected_parent == id
 }
 
-pub fn became_inactive_retires_remaining_descendants_test() {
+pub fn became_inactive_retires_remaining_descendants_test() -> Nil {
   let env0 = env.new()
   let parent_handle = process.new_ref()
   let child_handle = process.new_ref()
@@ -292,32 +295,32 @@ pub fn became_inactive_retires_remaining_descendants_test() {
   let env11 = env.became_inactive(env10, parent)
   let #(_, actions) = env.plan(env11)
   let stops =
-    list.filter(actions, fn(action) {
+    list.filter(actions, fn(action: env.Action) -> Bool {
       case action {
         env.StopComponent(_) -> True
         _ -> False
       }
     })
   assert list.length(stops) == 2
-  assert list.any(stops, fn(action) {
+  assert list.any(stops, fn(action: env.Action) -> Bool {
     case action {
       env.StopComponent(handle) -> handle == child_handle
       _ -> False
     }
   })
-  assert list.any(stops, fn(action) {
+  assert list.any(stops, fn(action: env.Action) -> Bool {
     case action {
       env.StopComponent(handle) -> handle == grand_handle
       _ -> False
     }
   })
-  assert !list.any(actions, fn(action) {
+  assert !list.any(actions, fn(action: env.Action) -> Bool {
     case action {
       env.StopComponent(handle) -> handle == unrelated_handle
       _ -> False
     }
   })
-  assert !list.any(actions, fn(action) {
+  assert !list.any(actions, fn(action: env.Action) -> Bool {
     case action {
       env.StopComponent(handle) -> handle == parent_handle
       _ -> False

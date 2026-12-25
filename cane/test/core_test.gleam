@@ -25,7 +25,7 @@ fn idle_caller(
   }
 }
 
-pub fn core_lifecycle_lookup_and_retire_test() {
+pub fn core_lifecycle_lookup_and_retire_test() -> Nil {
   let assert Ok(handle) = core.start()
   let provider_schema =
     support.provides_schema("db", [], [#("db", dynamic.string("v"))])
@@ -62,27 +62,35 @@ pub fn core_lifecycle_lookup_and_retire_test() {
   assert settled.value == types.Stable
 }
 
-pub fn core_custom_worker_is_async_and_replies_after_stable_test() {
+pub fn core_custom_worker_is_async_and_replies_after_stable_test() -> Nil {
   let assert Ok(handle) = core.start()
   let started = process.new_ref()
-  let run = fn() {
+  let run = fn() -> dynamic.Dynamic {
     let gate = process.new_ref()
     process.send(started, gate)
     let _ = process.receive(gate, 5000)
     dynamic.string("from-custom")
   }
   let schema =
-    eff.schema("custom", [], ["result"], fn() {
-      support.custom_then_provide_effect(run, "result", fn(value) { value })
+    eff.schema("custom", [], ["result"], fn() -> eff.Effect {
+      support.custom_then_provide_effect(
+        run,
+        "result",
+        fn(value: dynamic.Dynamic) -> dynamic.Dynamic { value },
+      )
     })
   let done = process.new_ref()
   let core_handle = handle
   let assert Ok(caller_started) =
-    rt.start_with_subject_linked(fn(_) { Nil }, idle_caller, None)
+    rt.start_and_link_to(
+      fn(_: process.ActorRef(CallerMessage)) -> Nil { Nil },
+      idle_caller,
+      None,
+    )
   let caller = caller_started.data
   process.send(
     caller,
-    Call(fn() {
+    Call(fn() -> Nil {
       let result = core.insert(core_handle, None, schema)
       process.send(done, result)
       Nil
@@ -104,10 +112,10 @@ pub fn core_custom_worker_is_async_and_replies_after_stable_test() {
   assert settled.value == types.Stable
 }
 
-pub fn core_abort_rollback_and_lifo_undo_test() {
+pub fn core_abort_rollback_and_lifo_undo_test() -> Nil {
   let assert Ok(handle) = core.start()
   let aborting =
-    eff.schema("aborts", [], ["k"], fn() {
+    eff.schema("aborts", [], ["k"], fn() -> eff.Effect {
       support.provide_then_abort("k", dynamic.string("x"))
     })
   let assert Ok(abort_out) = core.insert(handle, None, aborting)
@@ -120,14 +128,18 @@ pub fn core_abort_rollback_and_lifo_undo_test() {
   assert settled_abort.value == types.Stable
 
   let events = process.new_ref()
-  let run = fn() {
-    custom.register_undo(fn() { process.send(events, "first") })
-    custom.register_undo(fn() { process.send(events, "second") })
+  let run = fn() -> dynamic.Dynamic {
+    custom.register_undo(fn() -> Nil { process.send(events, "first") })
+    custom.register_undo(fn() -> Nil { process.send(events, "second") })
     dynamic.string("from-custom")
   }
   let lifo =
-    eff.schema("lifo", [], ["k"], fn() {
-      support.custom_then_provide_effect(run, "k", fn(value) { value })
+    eff.schema("lifo", [], ["k"], fn() -> eff.Effect {
+      support.custom_then_provide_effect(
+        run,
+        "k",
+        fn(value: dynamic.Dynamic) -> dynamic.Dynamic { value },
+      )
     })
   let assert Ok(lifo_out) = core.insert(handle, None, lifo)
   assert lifo_out.errors == []
@@ -146,12 +158,16 @@ pub fn core_abort_rollback_and_lifo_undo_test() {
   assert process.receive(events, 1000) == Ok("first")
 }
 
-pub fn core_custom_failure_and_unsupported_steps_test() {
+pub fn core_custom_failure_and_unsupported_steps_test() -> Nil {
   let assert Ok(handle) = core.start()
-  let failing = fn() { panic as "boom" }
+  let failing = fn() -> dynamic.Dynamic { panic as "boom" }
   let failing_schema =
-    eff.schema("fails", [], ["k"], fn() {
-      support.custom_then_provide_effect(failing, "k", fn(value) { value })
+    eff.schema("fails", [], ["k"], fn() -> eff.Effect {
+      support.custom_then_provide_effect(
+        failing,
+        "k",
+        fn(value: dynamic.Dynamic) -> dynamic.Dynamic { value },
+      )
     })
   let assert Ok(fail_out) = core.insert(handle, None, failing_schema)
   let assert [types.CustomFailed(fail_id, _)] = fail_out.errors
@@ -160,12 +176,14 @@ pub fn core_custom_failure_and_unsupported_steps_test() {
   assert failed_lookup.value == None
 
   let operate_schema =
-    eff.schema("ops", [], [], fn() { support.operate_effect("db") })
+    eff.schema("ops", [], [], fn() -> eff.Effect {
+      support.operate_effect("db")
+    })
   let assert Ok(op_out) = core.insert(handle, None, operate_schema)
   assert op_out.errors == [types.OperateProviderMissing(op_out.value, "db")]
 
   let undeclared_schema =
-    eff.schema("bad-provide", [], [], fn() {
+    eff.schema("bad-provide", [], [], fn() -> eff.Effect {
       support.once(eff.Provide("k", dynamic.string("x")))
     })
   let assert Ok(bad_out) = core.insert(handle, None, undeclared_schema)
@@ -175,16 +193,20 @@ pub fn core_custom_failure_and_unsupported_steps_test() {
   assert settled.value == types.Stable
 }
 
-pub fn custom_failure_runs_registered_undo_test() {
+pub fn custom_failure_runs_registered_undo_test() -> Nil {
   let assert Ok(handle) = core.start()
   let compensated = process.new_ref()
-  let failing = fn() {
-    custom.register_undo(fn() { process.send(compensated, "undone") })
+  let failing = fn() -> dynamic.Dynamic {
+    custom.register_undo(fn() -> Nil { process.send(compensated, "undone") })
     panic as "boom"
   }
   let schema =
-    eff.schema("failing-custom", [], ["k"], fn() {
-      support.custom_then_provide_effect(failing, "k", fn(value) { value })
+    eff.schema("failing-custom", [], ["k"], fn() -> eff.Effect {
+      support.custom_then_provide_effect(
+        failing,
+        "k",
+        fn(value: dynamic.Dynamic) -> dynamic.Dynamic { value },
+      )
     })
   let assert Ok(outcome) = core.insert(handle, None, schema)
   let id = outcome.value
@@ -201,29 +223,31 @@ pub fn custom_failure_runs_registered_undo_test() {
   assert removed == id
 }
 
-pub fn provider_undo_runs_after_dependents_inactive_test() {
+pub fn provider_undo_runs_after_dependents_inactive_test() -> Nil {
   let assert Ok(handle) = core.start()
   let events = process.new_ref()
-  let provider_run = fn() {
-    custom.register_undo(fn() { process.send(events, "provider") })
+  let provider_run = fn() -> dynamic.Dynamic {
+    custom.register_undo(fn() -> Nil { process.send(events, "provider") })
     dynamic.string("started")
   }
   let provider_schema =
-    eff.schema("provider", [], ["dep"], fn() {
-      support.custom_then_provide_effect(provider_run, "dep", fn(_) {
-        dynamic.string("value")
-      })
+    eff.schema("provider", [], ["dep"], fn() -> eff.Effect {
+      support.custom_then_provide_effect(
+        provider_run,
+        "dep",
+        fn(_: dynamic.Dynamic) -> dynamic.Dynamic { dynamic.string("value") },
+      )
     })
   let assert Ok(provider_out) = core.insert(handle, None, provider_schema)
   assert provider_out.errors == []
   let provider_id = provider_out.value
 
-  let dependent_run = fn() {
-    custom.register_undo(fn() { process.send(events, "dependent") })
+  let dependent_run = fn() -> dynamic.Dynamic {
+    custom.register_undo(fn() -> Nil { process.send(events, "dependent") })
     dynamic.string("done")
   }
   let dependent_schema =
-    eff.schema("dependent", ["dep"], [], fn() {
+    eff.schema("dependent", ["dep"], [], fn() -> eff.Effect {
       support.custom_then_done_effect(dependent_run)
     })
   let assert Ok(dependent_out) = core.insert(handle, None, dependent_schema)
@@ -236,7 +260,7 @@ pub fn provider_undo_runs_after_dependents_inactive_test() {
   assert process.receive(events, 100) == Error(Nil)
 }
 
-pub fn lookup_after_provider_withdrawal_returns_none_test() {
+pub fn lookup_after_provider_withdrawal_returns_none_test() -> Nil {
   let assert Ok(handle) = core.start()
   let provider_schema =
     support.provides_schema("db", [], [#("db", dynamic.string("v"))])

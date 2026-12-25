@@ -8,7 +8,7 @@ import cane/supervisor
 import cane/types
 import gleam/dynamic.{type Dynamic}
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import support
 
@@ -20,7 +20,7 @@ fn instantiate_then_provide(
   value: Dynamic,
 ) -> eff.Effect {
   let after =
-    eff.Effect(fn(last) {
+    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       case last {
         sr.Component(child_id) -> {
           process.send(report, #(tag, child_id))
@@ -29,7 +29,9 @@ fn instantiate_then_provide(
         _ -> #(eff.Abort, support.done())
       }
     })
-  eff.Effect(fn(_) { #(eff.Next(eff.Instantiate(child)), after) })
+  eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    #(eff.Next(eff.Instantiate(child)), after)
+  })
 }
 
 fn collect_ids(report: process.ActorRef(#(String, Int))) -> #(Int, Int) {
@@ -54,7 +56,7 @@ fn insert_tree(
   let grand =
     support.provides_schema("grand", [], [#("grand", dynamic.string("g"))])
   let child =
-    eff.schema("child", [], ["child"], fn() {
+    eff.schema("child", [], ["child"], fn() -> eff.Effect {
       instantiate_then_provide(
         "grand",
         grand,
@@ -64,7 +66,7 @@ fn insert_tree(
       )
     })
   let parent =
-    eff.schema("parent", [], ["parent"], fn() {
+    eff.schema("parent", [], ["parent"], fn() -> eff.Effect {
       instantiate_then_provide(
         "child",
         child,
@@ -87,14 +89,14 @@ fn assert_string_lookup(
   caller: Int,
   key: String,
   expected: String,
-) {
+) -> Nil {
   let assert Ok(outcome) = core.lookup(handle, caller, key)
   assert outcome.errors == []
   let assert Some(value) = outcome.value
   assert support.decode_string(value) == Ok(expected)
 }
 
-fn assert_unknown(handle: core.CoreHandle, caller: Int, key: String) {
+fn assert_unknown(handle: core.CoreHandle, caller: Int, key: String) -> Nil {
   let assert Error(error) = core.lookup(handle, caller, key)
   assert error == types.CoreEnvError(types.UnknownComponent(caller))
 }
@@ -117,14 +119,18 @@ fn caller_handler(
 
 fn start_caller() -> process.ActorRef(CallerMessage) {
   let assert Ok(started) =
-    rt.start_with_subject_linked(fn(_) { Nil }, caller_handler, None)
+    rt.start_and_link_to(
+      fn(_: process.ActorRef(CallerMessage)) -> Nil { Nil },
+      caller_handler,
+      None,
+    )
   started.data
 }
 
 fn blocking_run(
   gate_report: process.ActorRef(process.ActorRef(Nil)),
 ) -> eff.Custom {
-  fn() {
+  fn() -> Dynamic {
     let gate = process.new_ref()
     process.send(gate_report, gate)
     let _ = process.receive(gate, 5000)
@@ -137,7 +143,7 @@ fn child_provider_schema(
 ) -> eff.ComponentSchema {
   let grand =
     support.provides_schema("grand", [], [#("grand", dynamic.string("g"))])
-  eff.schema("child", [], ["child"], fn() {
+  eff.schema("child", [], ["child"], fn() -> eff.Effect {
     instantiate_then_provide(
       "grand",
       grand,
@@ -153,9 +159,12 @@ fn parent_gate_effect(
   report: process.ActorRef(#(String, Int)),
   gate_report: process.ActorRef(process.ActorRef(Nil)),
 ) -> eff.Effect {
-  let after_custom = eff.Effect(fn(_) { #(eff.Abort, support.done()) })
+  let after_custom =
+    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+      #(eff.Abort, support.done())
+    })
   let after =
-    eff.Effect(fn(last) {
+    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       case last {
         sr.Component(child_id) -> {
           process.send(report, #("child", child_id))
@@ -164,7 +173,9 @@ fn parent_gate_effect(
         _ -> #(eff.Abort, support.done())
       }
     })
-  eff.Effect(fn(_) { #(eff.Next(eff.Instantiate(child)), after) })
+  eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    #(eff.Next(eff.Instantiate(child)), after)
+  })
 }
 
 fn parent_panic_effect(
@@ -172,9 +183,12 @@ fn parent_panic_effect(
   report: process.ActorRef(#(String, Int)),
   gate_report: process.ActorRef(process.ActorRef(Nil)),
 ) -> eff.Effect {
-  let after_custom = eff.Effect(fn(_) { panic as "parent-boom" })
+  let after_custom =
+    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+      panic as "parent-boom"
+    })
   let after =
-    eff.Effect(fn(last) {
+    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       case last {
         sr.Component(child_id) -> {
           process.send(report, #("child", child_id))
@@ -183,12 +197,20 @@ fn parent_panic_effect(
         _ -> #(eff.Abort, support.done())
       }
     })
-  eff.Effect(fn(_) { #(eff.Next(eff.Instantiate(child)), after) })
+  eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    #(eff.Next(eff.Instantiate(child)), after)
+  })
 }
 
-fn started_async(core_handle, schema, done) {
+fn started_async(
+  core_handle: core.CoreHandle,
+  schema: eff.ComponentSchema,
+  done: process.ActorRef(
+    Result(types.Outcome(types.ComponentId), types.CoreError),
+  ),
+) -> Nil {
   let caller = start_caller()
-  let run = fn() {
+  let run = fn() -> Nil {
     let result = core.insert(core_handle, None, schema)
     process.send(done, result)
   }
@@ -217,7 +239,7 @@ fn watch_handler(
   }
 }
 
-pub fn instantiate_builds_tree_and_lookup_test() {
+pub fn instantiate_builds_tree_and_lookup_test() -> Nil {
   let assert Ok(handle) = core.start()
   let report = process.new_ref()
   let #(parent_id, child_id, grand_id) = insert_tree(handle, report)
@@ -246,7 +268,7 @@ pub fn instantiate_builds_tree_and_lookup_test() {
   assert cleaned.errors == []
 }
 
-pub fn retire_child_then_parent_cleanup_is_idempotent_test() {
+pub fn retire_child_then_parent_cleanup_is_idempotent_test() -> Nil {
   let assert Ok(handle) = core.start()
   let report = process.new_ref()
   let #(parent_id, child_id, grand_id) = insert_tree(handle, report)
@@ -268,7 +290,7 @@ pub fn retire_child_then_parent_cleanup_is_idempotent_test() {
   assert_unknown(handle, parent_id, "parent")
 }
 
-pub fn retire_parent_tears_down_full_subtree_test() {
+pub fn retire_parent_tears_down_full_subtree_test() -> Nil {
   let assert Ok(handle) = core.start()
   let report = process.new_ref()
   let #(parent_id, child_id, grand_id) = insert_tree(handle, report)
@@ -283,14 +305,14 @@ pub fn retire_parent_tears_down_full_subtree_test() {
   assert_unknown(handle, grand_id, "grand")
 }
 
-pub fn parent_abort_retires_subtree_and_dependent_test() {
+pub fn parent_abort_retires_subtree_and_dependent_test() -> Nil {
   let assert Ok(handle) = core.start()
   let events = process.new_ref()
   let report = process.new_ref()
   let gate_report = process.new_ref()
   let observer =
-    eff.schema("observer", ["child", "grand"], [], fn() {
-      support.custom_then_done_effect(fn() {
+    eff.schema("observer", ["child", "grand"], [], fn() -> eff.Effect {
+      support.custom_then_done_effect(fn() -> Dynamic {
         process.send(events, "observer-started")
         dynamic.nil()
       })
@@ -301,7 +323,7 @@ pub fn parent_abort_retires_subtree_and_dependent_test() {
 
   let child = child_provider_schema(report)
   let parent =
-    eff.schema("parent", [], [], fn() {
+    eff.schema("parent", [], [], fn() -> eff.Effect {
       parent_gate_effect(child, report, gate_report)
     })
   let done = process.new_ref()
@@ -337,15 +359,17 @@ pub fn parent_abort_retires_subtree_and_dependent_test() {
   assert cleaned.errors == []
 }
 
-pub fn parent_crash_cleans_subtree_and_dependents_test() {
+pub fn parent_crash_cleans_subtree_and_dependents_test() -> Nil {
   let assert Ok(handle) = core.start()
   let events = process.new_ref()
   let report = process.new_ref()
   let gate_report = process.new_ref()
   let observer =
-    eff.schema("observer", ["child", "grand"], [], fn() {
-      support.custom_then_done_effect(fn() {
-        custom.register_undo(fn() { process.send(events, "observer-undone") })
+    eff.schema("observer", ["child", "grand"], [], fn() -> eff.Effect {
+      support.custom_then_done_effect(fn() -> Dynamic {
+        custom.register_undo(fn() -> Nil {
+          process.send(events, "observer-undone")
+        })
         process.send(events, "observer-started")
         dynamic.nil()
       })
@@ -356,7 +380,7 @@ pub fn parent_crash_cleans_subtree_and_dependents_test() {
 
   let child = child_provider_schema(report)
   let parent =
-    eff.schema("parent", [], [], fn() {
+    eff.schema("parent", [], [], fn() -> eff.Effect {
       parent_panic_effect(child, report, gate_report)
     })
   let done = process.new_ref()
@@ -370,13 +394,13 @@ pub fn parent_crash_cleans_subtree_and_dependents_test() {
   let assert Ok(result) = process.receive(done, 5000)
   let assert Ok(outcome) = result
   let parent_id = outcome.value
-  assert list.any(outcome.errors, fn(error) {
+  assert list.any(outcome.errors, fn(error: types.EnvError) -> Bool {
     case error {
       types.ComponentCrashed(id, _) -> id == parent_id
       _ -> False
     }
   })
-  assert !list.any(outcome.errors, fn(error) {
+  assert !list.any(outcome.errors, fn(error: types.EnvError) -> Bool {
     case error {
       types.ComponentCrashed(id, _) -> id == observer_id
       _ -> False
@@ -406,23 +430,28 @@ pub fn parent_crash_cleans_subtree_and_dependents_test() {
   assert cleaned.errors == []
 }
 
-pub fn child_crash_propagates_to_parent_test() {
+pub fn child_crash_propagates_to_parent_test() -> Nil {
   let assert Ok(handle) = core.start()
   let report = process.new_ref()
   let child_gate = process.new_ref()
-  let child_run = fn() {
+  let child_run = fn() -> Dynamic {
     let gate = process.new_ref()
     process.send(child_gate, gate)
     let _ = process.receive(gate, 5000)
     dynamic.nil()
   }
-  let child_after = eff.Effect(fn(_) { panic as "child-boom" })
+  let child_after =
+    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+      panic as "child-boom"
+    })
   let child =
-    eff.schema("child", [], [], fn() {
-      eff.Effect(fn(_) { #(eff.Next(eff.Custom(child_run)), child_after) })
+    eff.schema("child", [], [], fn() -> eff.Effect {
+      eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+        #(eff.Next(eff.Custom(child_run)), child_after)
+      })
     })
   let parent_after =
-    eff.Effect(fn(last) {
+    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       case last {
         sr.Component(child_id) -> {
           process.send(report, #("child", child_id))
@@ -432,8 +461,10 @@ pub fn child_crash_propagates_to_parent_test() {
       }
     })
   let parent =
-    eff.schema("parent", [], [], fn() {
-      eff.Effect(fn(_) { #(eff.Next(eff.Instantiate(child)), parent_after) })
+    eff.schema("parent", [], [], fn() -> eff.Effect {
+      eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+        #(eff.Next(eff.Instantiate(child)), parent_after)
+      })
     })
   let done = process.new_ref()
   started_async(handle, parent, done)
@@ -445,7 +476,7 @@ pub fn child_crash_propagates_to_parent_test() {
   let assert Ok(result) = process.receive(done, 5000)
   let assert Ok(outcome) = result
   let parent_id = outcome.value
-  assert list.any(outcome.errors, fn(error) {
+  assert list.any(outcome.errors, fn(error: types.EnvError) -> Bool {
     case error {
       types.ComponentCrashed(id, _) -> id == child_id
       _ -> False
@@ -455,7 +486,7 @@ pub fn child_crash_propagates_to_parent_test() {
   let assert Ok(settled) = core.settle(handle)
   let errors =
     list.append(list.append(outcome.errors, poll_errors), settled.errors)
-  assert list.any(errors, fn(error) {
+  assert list.any(errors, fn(error: types.EnvError) -> Bool {
     case error {
       types.ComponentCrashed(id, _) -> id == parent_id
       _ -> False
@@ -481,7 +512,14 @@ fn await_removed(
   await_removed_loop(handle, caller, key, delay, 100, [])
 }
 
-fn await_removed_loop(handle, caller, key, delay, attempts, errors) {
+fn await_removed_loop(
+  handle: core.CoreHandle,
+  caller: Int,
+  key: String,
+  delay: process.ActorRef(Nil),
+  attempts: Int,
+  errors: List(types.EnvError),
+) -> List(types.EnvError) {
   case attempts <= 0 {
     True -> errors
     False ->
@@ -512,11 +550,11 @@ fn leaf_provider(key: String, value: String) -> eff.ComponentSchema {
   support.provides_schema("leaf", [], [#(key, dynamic.string(value))])
 }
 
-pub fn replace_preserves_parent_and_retires_with_parent_test() {
+pub fn replace_preserves_parent_and_retires_with_parent_test() -> Nil {
   let assert Ok(handle) = core.start()
   let report = process.new_ref()
   let parent =
-    eff.schema("parent", [], ["parentkey"], fn() {
+    eff.schema("parent", [], ["parentkey"], fn() -> eff.Effect {
       instantiate_then_provide(
         "child",
         leaf_provider("childkey", "c1"),
@@ -550,10 +588,13 @@ pub fn replace_preserves_parent_and_retires_with_parent_test() {
   assert_unknown(handle, replacement_id, "childkey")
 }
 
-pub fn supervisor_stop_terminates_components_test() {
+pub fn supervisor_stop_terminates_components_test() -> Nil {
   let assert Ok(supervised) = supervisor.start()
   let observed = process.new_ref()
-  let capture = fn(_arg, current) {
+  let capture = fn(_arg: Dynamic, current: Option(types.Value)) -> Result(
+    #(types.Value, types.Value),
+    String,
+  ) {
     let owned = process.new_ref()
     process.send(observed, process.subject_pid(owned))
     let value = case current {
@@ -563,14 +604,14 @@ pub fn supervisor_stop_terminates_components_test() {
     Ok(#(value, dynamic.string("captured")))
   }
   let provider =
-    eff.schema("provider", [], ["k"], fn() {
+    eff.schema("provider", [], ["k"], fn() -> eff.Effect {
       support.provide_effect([#("k", dynamic.string("v"))])
     })
     |> eff.with_operation("k", "capture", capture)
   let assert Ok(provider_out) = core.insert(supervised.core, None, provider)
   assert provider_out.errors == []
   let caller =
-    eff.schema("caller", ["k"], [], fn() {
+    eff.schema("caller", ["k"], [], fn() -> eff.Effect {
       support.once(eff.Operate(key: "k", op: "capture", arg: dynamic.nil()))
     })
   let assert Ok(caller_out) = core.insert(supervised.core, None, caller)
@@ -579,9 +620,18 @@ pub fn supervisor_stop_terminates_components_test() {
 
   let watched = process.new_ref()
   let assert Ok(watcher) =
-    rt.start_with_down(fn(_) { Ok(watched) }, watch_handler, fn(_, _, _) {
-      Down("down")
-    })
+    rt.start_with_down_handler(
+      fn(_: process.ActorRef(WatchMessage)) -> Result(
+        process.ActorRef(String),
+        String,
+      ) {
+        Ok(watched)
+      },
+      watch_handler,
+      fn(_: process.Pid, _: process.MonitorRef, _: String) -> WatchMessage {
+        Down("down")
+      },
+    )
   process.send(watcher, Watch(provider_pid))
   assert process.receive(watched, 3000) == Ok("watching")
 
@@ -589,7 +639,7 @@ pub fn supervisor_stop_terminates_components_test() {
   assert process.receive(watched, 3000) == Ok("stopped")
 }
 
-pub fn inserted_child_under_parent_removed_on_parent_retire_test() {
+pub fn inserted_child_under_parent_removed_on_parent_retire_test() -> Nil {
   let assert Ok(handle) = core.start()
   let parent =
     support.provides_schema("parent", [], [#("parent", dynamic.string("p"))])
@@ -631,7 +681,7 @@ pub fn inserted_child_under_parent_removed_on_parent_retire_test() {
   assert cleaned.errors == []
 }
 
-pub fn parent_view_change_unload_retires_attached_descendants_test() {
+pub fn parent_view_change_unload_retires_attached_descendants_test() -> Nil {
   let assert Ok(handle) = core.start()
   let dep = support.provides_schema("dep", [], [#("dep", dynamic.string("d"))])
   let assert Ok(dep_out) = core.insert(handle, None, dep)

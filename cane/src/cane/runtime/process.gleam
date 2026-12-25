@@ -45,7 +45,9 @@ pub fn call(
   make: fn(ActorRef(reply)) -> message,
 ) -> reply {
   let ActorRef(subject) = ref
-  ffi.call(subject, timeout, fn(reply) { make(ActorRef(reply)) })
+  ffi.call(subject, timeout, fn(reply: ffi.Subject(reply)) -> message {
+    make(ActorRef(reply))
+  })
 }
 
 pub fn safe_call(
@@ -54,7 +56,9 @@ pub fn safe_call(
   make: fn(ActorRef(reply)) -> message,
 ) -> Result(reply, String) {
   let ActorRef(subject) = ref
-  ffi.safe_call(subject, timeout, fn(reply) { make(ActorRef(reply)) })
+  ffi.safe_call(subject, timeout, fn(reply: ffi.Subject(reply)) -> message {
+    make(ActorRef(reply))
+  })
 }
 
 pub fn receive(ref: ActorRef(message), timeout: Int) -> Result(message, Nil) {
@@ -121,7 +125,11 @@ pub fn select_monitored(
   on_down: fn(Pid, MonitorRef, String) -> message,
 ) -> a {
   let ActorRef(subject) = ref
-  ffi.select_monitored(initialised, subject, fn(pid, monitor, reason) {
-    on_down(Pid(pid), MonitorRef(monitor), reason)
-  })
+  ffi.select_monitored(
+    initialised,
+    subject,
+    fn(pid: ffi.Pid, monitor: ffi.MonitorRef, reason: String) -> message {
+      on_down(Pid(pid), MonitorRef(monitor), reason)
+    },
+  )
 }

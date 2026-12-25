@@ -60,7 +60,7 @@ pub type StartArgs {
 /// in both directions along the link, while graceful `normal` exits do not.
 pub fn start(args: StartArgs) -> actor.StartResult(ComponentHandle) {
   let StartArgs(id:, schema:, core:, parent:) = args
-  let init = fn(subject) {
+  let init = fn(subject: process.ActorRef(protocol.ComponentMessage)) -> ActorState {
     ActorState(
       id: id,
       schema: schema,
@@ -73,14 +73,20 @@ pub fn start(args: StartArgs) -> actor.StartResult(ComponentHandle) {
       phase: Inactive,
     )
   }
-  rt.start_with_subject_linked(init, handle_message, parent)
+  rt.start_and_link_to(init, handle_message, parent)
 }
 
-pub fn send(handle: ComponentHandle, message: protocol.ComponentMessage) {
+pub fn send(
+  handle: ComponentHandle,
+  message: protocol.ComponentMessage,
+) -> Nil {
   process.send(handle, message)
 }
 
-fn handle_message(state: ActorState, message: protocol.ComponentMessage) {
+fn handle_message(
+  state: ActorState,
+  message: protocol.ComponentMessage,
+) -> actor.Next(ActorState, protocol.ComponentMessage) {
   case message {
     protocol.StartLoad(dependency_providers) -> {
       let effect = state.schema.effect()
@@ -120,7 +126,7 @@ fn handle_message(state: ActorState, message: protocol.ComponentMessage) {
   }
 }
 
-fn run_loading(state: ActorState) {
+fn run_loading(state: ActorState) -> ActorState {
   case state.phase {
     Loading(effect, input) ->
       case state.stopping {
@@ -144,9 +150,13 @@ fn run_loading(state: ActorState) {
 
 fn check_dependency_providers(state: ActorState) -> Result(Bool, String) {
   case
-    process.safe_call(state.core, protocol.call_timeout_ms, fn(reply) {
-      protocol.CheckView(reply, state.id)
-    })
+    process.safe_call(
+      state.core,
+      protocol.call_timeout_ms,
+      fn(reply: process.ActorRef(Result(Dict(Key, ComponentId), Nil))) -> protocol.CoreMessage {
+        protocol.CheckView(reply, state.id)
+      },
+    )
   {
     Ok(Ok(target)) -> Ok(target == state.dependency_providers)
     Ok(Error(_)) -> Error("view unavailable")
@@ -154,7 +164,11 @@ fn check_dependency_providers(state: ActorState) -> Result(Bool, String) {
   }
 }
 
-fn apply_step(state: ActorState, step: eff.Step, next: eff.Effect) {
+fn apply_step(
+  state: ActorState,
+  step: eff.Step,
+  next: eff.Effect,
+) -> ActorState {
   case step {
     eff.Provide(key, value) -> provide(state, key, value, next)
     eff.Operate(key, op, arg) -> operate(state, key, op, arg, next)
@@ -167,11 +181,15 @@ fn instantiate(
   state: ActorState,
   schema: eff.ComponentSchema,
   next: eff.Effect,
-) {
+) -> ActorState {
   case
-    process.safe_call(state.core, protocol.call_timeout_ms, fn(reply) {
-      protocol.Instantiate(reply, state.id, schema)
-    })
+    process.safe_call(
+      state.core,
+      protocol.call_timeout_ms,
+      fn(reply: process.ActorRef(Result(ComponentId, CoreError))) -> protocol.CoreMessage {
+        protocol.Instantiate(reply, state.id, schema)
+      },
+    )
   {
     Ok(Ok(child)) -> {
       let item = undo.RetireChild(child)
@@ -194,7 +212,12 @@ fn instantiate_error(component: ComponentId, error: CoreError) -> EnvError {
   }
 }
 
-fn provide(state: ActorState, key, value, next) {
+fn provide(
+  state: ActorState,
+  key: Key,
+  value: Value,
+  next: eff.Effect,
+) -> ActorState {
   case list.contains(state.schema.provides, key) {
     False -> unload(state, [UndeclaredProvide(state.id, key)], True)
     True ->
@@ -215,7 +238,13 @@ fn provide(state: ActorState, key, value, next) {
   }
 }
 
-fn operate(state: ActorState, key, op, arg, next) {
+fn operate(
+  state: ActorState,
+  key: Key,
+  op: String,
+  arg: Dynamic,
+  next: eff.Effect,
+) -> ActorState {
   case dict.get(state.dependency_providers, key) {
     Ok(provider) ->
       case provider != state.id {
@@ -226,14 +255,26 @@ fn operate(state: ActorState, key, op, arg, next) {
   }
 }
 
-fn operate_own_or_missing(state: ActorState, key, op, arg, next) {
+fn operate_own_or_missing(
+  state: ActorState,
+  key: Key,
+  op: String,
+  arg: Dynamic,
+  next: eff.Effect,
+) -> ActorState {
   case list.contains(state.schema.provides, key) {
     True -> own_operate(state, key, op, arg, next)
     False -> unload(state, [OperateProviderMissing(state.id, key)], True)
   }
 }
 
-fn own_operate(state: ActorState, key, op, arg, next) {
+fn own_operate(
+  state: ActorState,
+  key: Key,
+  op: String,
+  arg: Dynamic,
+  next: eff.Effect,
+) -> ActorState {
   case invoke_operation(state, key, op, arg) {
     Error(reason) -> unload(state, [OperateFailed(state.id, key, reason)], True)
     Ok(#(bindings, previous, outcome)) -> {
@@ -245,15 +286,26 @@ fn own_operate(state: ActorState, key, op, arg, next) {
   }
 }
 
-fn foreign_operate(state: ActorState, provider, key, op, arg, next) {
+fn foreign_operate(
+  state: ActorState,
+  provider: ComponentId,
+  key: Key,
+  op: String,
+  arg: Dynamic,
+  next: eff.Effect,
+) -> ActorState {
   case provider_handle(state.core, provider) {
     Error(reason) -> unload(state, [OperateFailed(state.id, key, reason)], True)
     Ok(Error(_)) -> unload(state, [OperateProviderMissing(state.id, key)], True)
     Ok(Ok(handle)) -> {
       case
-        process.safe_call(handle, protocol.operate_timeout_ms, fn(reply) {
-          protocol.Operate(reply, key, op, arg)
-        })
+        process.safe_call(
+          handle,
+          protocol.operate_timeout_ms,
+          fn(reply: process.ActorRef(protocol.OperateResult)) -> protocol.ComponentMessage {
+            protocol.Operate(reply, key, op, arg)
+          },
+        )
       {
         Ok(Ok(#(previous, outcome))) -> {
           let item = undo.RestoreProviderValue(provider, key, previous)
@@ -277,7 +329,12 @@ fn foreign_operate(state: ActorState, provider, key, op, arg, next) {
   }
 }
 
-fn invoke_operation(state: ActorState, key, op, arg) {
+fn invoke_operation(
+  state: ActorState,
+  key: Key,
+  op: String,
+  arg: Dynamic,
+) -> Result(#(Dict(Key, Value), Option(Value), Value), String) {
   invoke_handler(state.own_bindings, state.schema.operations, key, op, arg)
 }
 
@@ -287,7 +344,7 @@ fn invoke_handler(
   key: Key,
   op: String,
   arg: Dynamic,
-) {
+) -> Result(#(Dict(Key, Value), Option(Value), Value), String) {
   case dict.get(operations, key) {
     Error(_) -> Error("operation handler missing")
     Ok(key_operations) ->
@@ -311,7 +368,12 @@ fn invoke_handler(
   }
 }
 
-fn provider_operate(state: ActorState, key, op, arg) {
+fn provider_operate(
+  state: ActorState,
+  key: Key,
+  op: String,
+  arg: Dynamic,
+) -> #(ActorState, protocol.OperateResult) {
   case state.phase {
     Active ->
       case
@@ -333,7 +395,12 @@ fn provider_operate(state: ActorState, key, op, arg) {
   }
 }
 
-fn restore_binding(state: ActorState, reply, key, previous) {
+fn restore_binding(
+  state: ActorState,
+  reply: process.ActorRef(Result(Nil, String)),
+  key: Key,
+  previous: Option(Value),
+) -> actor.Next(ActorState, protocol.ComponentMessage) {
   case state.phase {
     Active -> {
       process.send(reply, Ok(Nil))
@@ -360,13 +427,29 @@ fn restore_binding(state: ActorState, reply, key, previous) {
   }
 }
 
-fn provider_handle(core: process.ActorRef(protocol.CoreMessage), provider) {
-  process.safe_call(core, protocol.call_timeout_ms, fn(reply) {
-    protocol.GetProviderHandle(reply, provider)
-  })
+fn provider_handle(
+  core: process.ActorRef(protocol.CoreMessage),
+  provider: ComponentId,
+) -> Result(Result(process.ActorRef(protocol.ComponentMessage), Nil), String) {
+  process.safe_call(
+    core,
+    protocol.call_timeout_ms,
+    fn(
+      reply: process.ActorRef(
+        Result(process.ActorRef(protocol.ComponentMessage), Nil),
+      ),
+    ) -> protocol.CoreMessage {
+      protocol.GetProviderHandle(reply, provider)
+    },
+  )
 }
 
-fn restore_binding_on_provider(state: ActorState, provider, key, previous) {
+fn restore_binding_on_provider(
+  state: ActorState,
+  provider: ComponentId,
+  key: Key,
+  previous: Option(Value),
+) -> #(ActorState, List(EnvError)) {
   case provider_handle(state.core, provider) {
     Error(reason) -> #(state, [
       UndoFailed(state.id, "provider lookup failed: " <> reason),
@@ -374,9 +457,13 @@ fn restore_binding_on_provider(state: ActorState, provider, key, previous) {
     Ok(Error(_)) -> #(state, [UndoProviderMissing(provider, key)])
     Ok(Ok(handle)) ->
       case
-        process.safe_call(handle, protocol.operate_timeout_ms, fn(reply) {
-          protocol.RestoreBinding(reply, key, previous)
-        })
+        process.safe_call(
+          handle,
+          protocol.operate_timeout_ms,
+          fn(reply: process.ActorRef(Result(Nil, String))) -> protocol.ComponentMessage {
+            protocol.RestoreBinding(reply, key, previous)
+          },
+        )
       {
         Ok(Ok(_)) -> #(state, [])
         Ok(Error(reason)) -> #(state, [UndoFailed(state.id, reason)])
@@ -392,17 +479,21 @@ fn restore_binding_on_provider(state: ActorState, provider, key, previous) {
   }
 }
 
-fn start_custom(state: ActorState, run, next) {
+fn start_custom(
+  state: ActorState,
+  run: eff.Custom,
+  next: eff.Effect,
+) -> ActorState {
   let state = ActorState(..state, phase: Loading(next, sr.Nothing))
   let subject = state.subject
-  process.spawn_custom(run, fn(result) {
+  process.spawn_custom(run, fn(result: types.CustomResult) -> Nil {
     process.send(subject, protocol.CustomFinished(result))
   })
   emit(state, protocol.LoadWaiting(state.id))
   state
 }
 
-fn custom_done(state: ActorState, result) {
+fn custom_done(state: ActorState, result: types.CustomResult) -> ActorState {
   case state.phase {
     Loading(effect, _) -> {
       let #(outcome, registered) = case result {
@@ -410,7 +501,14 @@ fn custom_done(state: ActorState, result) {
         Error(#(reason, undos)) -> #(Error(reason), undos)
       }
       let items = list.map(registered, undo.Custom)
-      let stack = list.fold(items, state.undo, fn(acc, item) { [item, ..acc] })
+      let stack =
+        list.fold(
+          items,
+          state.undo,
+          fn(acc: List(undo.Undo), item: undo.Undo) -> List(undo.Undo) {
+            [item, ..acc]
+          },
+        )
       let state = ActorState(..state, undo: stack)
       case outcome {
         Ok(value) ->
@@ -424,27 +522,31 @@ fn custom_done(state: ActorState, result) {
   }
 }
 
-fn unload(state: ActorState, errors, blocked) {
+fn unload(
+  state: ActorState,
+  errors: List(EnvError),
+  blocked: Bool,
+) -> ActorState {
   let state = ActorState(..state, phase: Unloading)
   emit(state, protocol.EnteredUnloading(state.id, errors, blocked))
   state
 }
 
-fn activate(state: ActorState) {
+fn activate(state: ActorState) -> ActorState {
   let keys = dict.keys(state.own_bindings) |> list.sort(string.compare)
   let state = ActorState(..state, phase: Active)
   emit(state, protocol.BecameActive(state.id, keys))
   state
 }
 
-fn request_stop(state: ActorState) {
+fn request_stop(state: ActorState) -> ActorState {
   case state.phase {
     Active -> unload(state, [], False)
     _ -> ActorState(..state, stopping: True)
   }
 }
 
-fn unload_all(state: ActorState) {
+fn unload_all(state: ActorState) -> ActorState {
   case state.phase {
     Unloading -> {
       let #(state, errors) = drain(state, state.undo, [])
@@ -457,7 +559,11 @@ fn unload_all(state: ActorState) {
   }
 }
 
-fn drain(state: ActorState, stack, errors) {
+fn drain(
+  state: ActorState,
+  stack: List(undo.Undo),
+  errors: List(EnvError),
+) -> #(ActorState, List(EnvError)) {
   case stack {
     [] -> #(state, errors)
     [item, ..rest] -> {
@@ -467,7 +573,10 @@ fn drain(state: ActorState, stack, errors) {
   }
 }
 
-fn apply_undo(state: ActorState, item: undo.Undo) {
+fn apply_undo(
+  state: ActorState,
+  item: undo.Undo,
+) -> #(ActorState, List(EnvError)) {
   case item {
     undo.RemoveOwnBinding(component, key) ->
       case component == state.id {
@@ -493,9 +602,13 @@ fn apply_undo(state: ActorState, item: undo.Undo) {
       }
     undo.RetireChild(root) -> {
       case
-        process.safe_call(state.core, protocol.call_timeout_ms, fn(reply) {
-          protocol.RetireSubtree(reply, root)
-        })
+        process.safe_call(
+          state.core,
+          protocol.call_timeout_ms,
+          fn(reply: process.ActorRef(Nil)) -> protocol.CoreMessage {
+            protocol.RetireSubtree(reply, root)
+          },
+        )
       {
         Ok(_) -> #(state, [])
         Error(reason) -> #(state, [CoreUnavailable(state.id, reason)])
@@ -509,14 +622,18 @@ fn apply_undo(state: ActorState, item: undo.Undo) {
   }
 }
 
-fn restore(bindings, key, previous) {
+fn restore(
+  bindings: Dict(Key, Value),
+  key: Key,
+  previous: Option(Value),
+) -> Dict(Key, Value) {
   case previous {
     Some(value) -> dict.insert(bindings, key, value)
     None -> dict.delete(bindings, key)
   }
 }
 
-fn provider_for_key(state: ActorState, key: Key) {
+fn provider_for_key(state: ActorState, key: Key) -> Option(ComponentId) {
   case dict.get(state.dependency_providers, key) {
     Ok(provider) -> Some(provider)
     Error(_) ->
@@ -527,6 +644,6 @@ fn provider_for_key(state: ActorState, key: Key) {
   }
 }
 
-fn emit(state: ActorState, event: protocol.ComponentEvent) {
+fn emit(state: ActorState, event: protocol.ComponentEvent) -> Nil {
   process.send(state.core, protocol.FromComponent(event))
 }

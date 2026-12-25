@@ -5,23 +5,30 @@ import cane/effect as eff
 import cane/key
 import cane/runtime/process
 import cane/step_result as sr
+import cane/types.{type OperationHandler, type Value}
 import gleam/dynamic
 import gleam/dynamic/decode
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 
 fn done() -> eff.Effect {
-  eff.Effect(fn(_) { #(eff.Done, done()) })
+  eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    #(eff.Done, done())
+  })
 }
 
 fn decode_string(data: dynamic.Dynamic) -> Result(String, String) {
   decode.run(data, decode.string)
-  |> result.map_error(fn(_) { "expected string" })
+  |> result.map_error(fn(_: List(decode.DecodeError)) -> String {
+    "expected string"
+  })
 }
 
 fn decode_int(data: dynamic.Dynamic) -> Result(Int, String) {
   decode.run(data, decode.int)
-  |> result.map_error(fn(_) { "expected int" })
+  |> result.map_error(fn(_: List(decode.DecodeError)) -> String {
+    "expected int"
+  })
 }
 
 fn bool_text(flag: Bool) -> String {
@@ -32,7 +39,9 @@ fn bool_text(flag: Bool) -> String {
 }
 
 fn provide_effect(contract: key.KeyContract(a), value: a) -> eff.Effect {
-  eff.Effect(fn(_) { #(eff.Next(key.provide(contract, value)), done()) })
+  eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    #(eff.Next(key.provide(contract, value)), done())
+  })
 }
 
 fn value_provider(
@@ -43,12 +52,18 @@ fn value_provider(
     contract,
     "provider-" <> key.namespace_of(contract) <> "-" <> key.key_of(contract),
     [],
-    fn() { provide_effect(contract, value) },
+    fn() -> eff.Effect { provide_effect(contract, value) },
   )
 }
 
-fn read_handler(report: process.ActorRef(String), tag: String) {
-  fn(_arg, current) {
+fn read_handler(
+  report: process.ActorRef(String),
+  tag: String,
+) -> OperationHandler {
+  fn(_arg: dynamic.Dynamic, current: Option(Value)) -> Result(
+    #(Value, Value),
+    String,
+  ) {
     process.send(report, tag)
     case current {
       Some(value) -> Ok(#(value, value))
@@ -62,7 +77,7 @@ fn read_provider(
   value: String,
   report: process.ActorRef(String),
 ) -> eff.ComponentSchema {
-  key.schema(contract, "service-" <> value, [], fn() {
+  key.schema(contract, "service-" <> value, [], fn() -> eff.Effect {
     provide_effect(contract, value)
   })
   |> eff.with_operation(
@@ -77,14 +92,14 @@ fn observer(
   observed: key.KeyContract(String),
 ) -> eff.ComponentSchema {
   let after =
-    eff.Effect(fn(last) {
+    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       case key.decode_outcome(service, last) {
         Ok(text) -> #(eff.Next(key.provide(observed, text)), done())
         Error(_) -> #(eff.Abort, done())
       }
     })
-  key.schema(observed, "observer", [key.key_of(service)], fn() {
-    eff.Effect(fn(_) {
+  key.schema(observed, "observer", [key.key_of(service)], fn() -> eff.Effect {
+    eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       #(eff.Next(eff.Operate(key.key_of(service), "get", dynamic.nil())), after)
     })
   })
@@ -92,7 +107,7 @@ fn observer(
 
 fn instantiate_child(child: eff.ComponentSchema) -> eff.Effect {
   let after =
-    eff.Effect(fn(last) {
+    eff.Effect(fn(last: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
       case last {
         sr.Component(child_id) -> #(
           eff.Next(eff.Provide("child_id", dynamic.int(child_id))),
@@ -101,7 +116,9 @@ fn instantiate_child(child: eff.ComponentSchema) -> eff.Effect {
         _ -> #(eff.Abort, done())
       }
     })
-  eff.Effect(fn(_) { #(eff.Next(eff.Instantiate(child)), after) })
+  eff.Effect(fn(_: sr.StepResult) -> #(eff.EffectStep, eff.Effect) {
+    #(eff.Next(eff.Instantiate(child)), after)
+  })
 }
 
 fn insert(runtime: core.CoreHandle, schema: eff.ComponentSchema) -> Int {
@@ -160,7 +177,7 @@ pub fn main() -> Nil {
     key.contract("child-space", "child_value", [], decode_string)
   let child_schema = value_provider(child_contract, "child-ok")
   let parent_schema =
-    eff.schema("parent", [], ["child_id"], fn() {
+    eff.schema("parent", [], ["child_id"], fn() -> eff.Effect {
       instantiate_child(child_schema)
     })
   let parent_id = insert(runtime, parent_schema)

@@ -8,9 +8,9 @@ import cane/protocol
 import cane/runtime/actor as rt
 import cane/runtime/process
 import cane/types.{
-  type ComponentId, type CoreError, type EnvError, type Key, type Outcome,
-  type Value, ComponentCrashed, CoreComponentStartFailed, CoreEnvError, Outcome,
-  Stable, UnknownComponent, Unstable,
+  type ComponentId, type CoreError, type EnvError, type EnvState, type Key,
+  type Outcome, type Value, ComponentCrashed, CoreComponentStartFailed,
+  CoreEnvError, Outcome, Stable, UnknownComponent, Unstable,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -65,7 +65,9 @@ pub opaque type CoreHandle {
   CoreHandle(process.ActorRef(protocol.CoreMessage))
 }
 
-fn init_state(subject) -> Result(CoreState, String) {
+fn init_state(
+  subject: process.ActorRef(protocol.CoreMessage),
+) -> Result(CoreState, String) {
   let builder =
     factory_supervisor.worker_child(component.start)
     |> factory_supervisor.restart_strategy(supervision.Temporary)
@@ -86,13 +88,18 @@ fn init_state(subject) -> Result(CoreState, String) {
   }
 }
 
-pub fn start() {
-  rt.start_with_down(init_state, handle_message, down_to_message)
+pub fn start() -> Result(CoreHandle, actor.StartError) {
+  rt.start_with_down_handler(init_state, handle_message, down_to_message)
   |> result.map(CoreHandle)
 }
 
-pub fn start_supervised_child(ready: process.ActorRef(CoreHandle)) {
-  let init = fn(subject) {
+pub fn start_supervised_child(
+  ready: process.ActorRef(CoreHandle),
+) -> actor.StartResult(Nil) {
+  let init = fn(subject: process.ActorRef(protocol.CoreMessage)) -> Result(
+    CoreState,
+    String,
+  ) {
     case init_state(subject) {
       Error(reason) -> Error(reason)
       Ok(state) -> {
@@ -104,18 +111,35 @@ pub fn start_supervised_child(ready: process.ActorRef(CoreHandle)) {
   rt.start_child(call_timeout_ms, init, handle_message, down_to_message)
 }
 
-fn call(core: CoreHandle, make) {
+fn call(
+  core: CoreHandle,
+  make: fn(process.ActorRef(reply)) -> protocol.CoreMessage,
+) -> reply {
   case core {
     CoreHandle(subject) -> process.call(subject, call_timeout_ms, make)
   }
 }
 
-pub fn insert(core: CoreHandle, parent: Option(Int), schema: ComponentSchema) {
-  call(core, fn(reply) { protocol.Insert(reply, parent, schema) })
+pub fn insert(
+  core: CoreHandle,
+  parent: Option(Int),
+  schema: ComponentSchema,
+) -> Result(Outcome(ComponentId), CoreError) {
+  call(
+    core,
+    fn(reply: process.ActorRef(Result(Outcome(ComponentId), CoreError))) -> protocol.CoreMessage {
+      protocol.Insert(reply, parent, schema)
+    },
+  )
 }
 
-pub fn retire(core: CoreHandle, id: Int) {
-  call(core, fn(reply) { protocol.Retire(reply, id) })
+pub fn retire(core: CoreHandle, id: Int) -> Result(Outcome(Nil), CoreError) {
+  call(
+    core,
+    fn(reply: process.ActorRef(Result(Outcome(Nil), CoreError))) -> protocol.CoreMessage {
+      protocol.Retire(reply, id)
+    },
+  )
 }
 
 /// Replaces `old_id` with `schema` by retiring to quiescence and then
@@ -124,7 +148,11 @@ pub fn retire(core: CoreHandle, id: Int) {
 /// parent error instead of inserting the replacement as a root. Dependents of
 /// the old provider unload while it retires and reactivate after the new
 /// provider becomes active.
-pub fn replace(core: CoreHandle, old_id: Int, schema: ComponentSchema) {
+pub fn replace(
+  core: CoreHandle,
+  old_id: Int,
+  schema: ComponentSchema,
+) -> Result(Outcome(ComponentId), CoreError) {
   case parent_of(core, old_id) {
     Error(error) -> Error(error)
     Ok(parent) ->
@@ -143,19 +171,44 @@ pub fn replace(core: CoreHandle, old_id: Int, schema: ComponentSchema) {
   }
 }
 
-fn parent_of(core: CoreHandle, id: Int) {
-  call(core, fn(reply) { protocol.ParentOf(reply, id) })
+fn parent_of(
+  core: CoreHandle,
+  id: Int,
+) -> Result(Option(ComponentId), CoreError) {
+  call(
+    core,
+    fn(reply: process.ActorRef(Result(Option(ComponentId), CoreError))) -> protocol.CoreMessage {
+      protocol.ParentOf(reply, id)
+    },
+  )
 }
 
-pub fn lookup(core: CoreHandle, caller: Int, key: String) {
-  call(core, fn(reply) { protocol.Lookup(reply, caller, key) })
+pub fn lookup(
+  core: CoreHandle,
+  caller: Int,
+  key: String,
+) -> Result(Outcome(Option(Value)), CoreError) {
+  call(
+    core,
+    fn(reply: process.ActorRef(Result(Outcome(Option(Value)), CoreError))) -> protocol.CoreMessage {
+      protocol.Lookup(reply, caller, key)
+    },
+  )
 }
 
-pub fn settle(core: CoreHandle) {
-  call(core, fn(reply) { protocol.Settle(reply) })
+pub fn settle(core: CoreHandle) -> Result(Outcome(EnvState), CoreError) {
+  call(
+    core,
+    fn(reply: process.ActorRef(Result(Outcome(EnvState), CoreError))) -> protocol.CoreMessage {
+      protocol.Settle(reply)
+    },
+  )
 }
 
-fn handle_message(state: CoreState, message: protocol.CoreMessage) {
+fn handle_message(
+  state: CoreState,
+  message: protocol.CoreMessage,
+) -> actor.Next(CoreState, protocol.CoreMessage) {
   case message {
     protocol.FromComponent(event) -> actor.continue(event_applied(state, event))
     protocol.CheckView(reply, id) -> {
@@ -206,7 +259,7 @@ fn handle_message(state: CoreState, message: protocol.CoreMessage) {
   }
 }
 
-fn pump(state: CoreState) {
+fn pump(state: CoreState) -> CoreState {
   case state.work, env.state(state.env), state.queue {
     Idle, Stable, [client, ..rest] ->
       start_client(CoreState(..state, queue: rest), client)
@@ -214,7 +267,7 @@ fn pump(state: CoreState) {
   }
 }
 
-fn start_client(state: CoreState, client) {
+fn start_client(state: CoreState, client: protocol.CoreMessage) -> CoreState {
   case client {
     protocol.Insert(reply, parent, schema) ->
       start_insert(state, reply, parent, schema)
@@ -233,12 +286,17 @@ fn fail_client(
   state: CoreState,
   reply: process.ActorRef(Result(Outcome(a), CoreError)),
   error: CoreError,
-) {
+) -> CoreState {
   process.send(reply, Error(error))
   pump(state)
 }
 
-fn start_insert(state: CoreState, reply, parent, schema) {
+fn start_insert(
+  state: CoreState,
+  reply: process.ActorRef(Result(Outcome(ComponentId), CoreError)),
+  parent: Option(ComponentId),
+  schema: ComponentSchema,
+) -> CoreState {
   case env.validate_parent(state.env, parent) {
     Error(e) -> fail_client(state, reply, CoreEnvError(e))
     Ok(_) -> {
@@ -299,7 +357,7 @@ fn instantiate_from_component(
   reply: process.ActorRef(Result(ComponentId, CoreError)),
   parent: ComponentId,
   schema: ComponentSchema,
-) {
+) -> CoreState {
   case env.validate_instantiate_parent(state.env, parent) {
     Error(e) -> {
       process.send(reply, Error(CoreEnvError(e)))
@@ -323,7 +381,7 @@ fn instantiate_from_component(
   }
 }
 
-fn kick_settle(state: CoreState) {
+fn kick_settle(state: CoreState) -> CoreState {
   case state.work {
     Settling(_) -> schedule(state)
     Idle ->
@@ -335,7 +393,11 @@ fn kick_settle(state: CoreState) {
   }
 }
 
-fn start_retire(state: CoreState, reply, id) {
+fn start_retire(
+  state: CoreState,
+  reply: process.ActorRef(Result(Outcome(Nil), CoreError)),
+  id: ComponentId,
+) -> CoreState {
   case env.mark_retired(state.env, id) {
     Error(e) -> fail_client(state, reply, CoreEnvError(e))
     Ok(next_env) -> {
@@ -345,7 +407,12 @@ fn start_retire(state: CoreState, reply, id) {
   }
 }
 
-fn start_lookup(state: CoreState, reply, caller, key) {
+fn start_lookup(
+  state: CoreState,
+  reply: process.ActorRef(Result(Outcome(Option(Value)), CoreError)),
+  caller: ComponentId,
+  key: Key,
+) -> CoreState {
   case env.handle(state.env, caller) {
     Error(e) -> fail_client(state, reply, CoreEnvError(e))
     Ok(handle) -> {
@@ -355,7 +422,10 @@ fn start_lookup(state: CoreState, reply, caller, key) {
   }
 }
 
-fn event_applied(state: CoreState, event: protocol.ComponentEvent) {
+fn event_applied(
+  state: CoreState,
+  event: protocol.ComponentEvent,
+) -> CoreState {
   case event {
     protocol.LoadWaiting(id) ->
       schedule(CoreState(..state, env: env.loading_ack(state.env, id)))
@@ -384,7 +454,7 @@ fn event_applied(state: CoreState, event: protocol.ComponentEvent) {
   }
 }
 
-fn schedule(state: CoreState) {
+fn schedule(state: CoreState) -> CoreState {
   case state.work {
     Settling(kind) -> {
       let #(next_env, actions) = env.plan(state.env)
@@ -398,34 +468,38 @@ fn schedule(state: CoreState) {
   }
 }
 
-fn run_actions(state: CoreState, actions) {
-  list.fold(actions, state, fn(state, action) {
-    case action {
-      env.StartComponent(h, v) -> {
-        component.send(h, protocol.StartLoad(v))
-        state
-      }
-      env.StopComponent(h) -> {
-        component.send(h, protocol.BeginStop)
-        state
-      }
-      env.ContinueUnload(h) -> {
-        component.send(h, protocol.ContinueUnload)
-        state
-      }
-      env.ShutdownComponent(id, h) -> {
-        case dict.get(state.monitors, id) {
-          Ok(ref) -> process.demonitor(ref)
-          Error(_) -> Nil
+fn run_actions(state: CoreState, actions: List(env.Action)) -> CoreState {
+  list.fold(
+    actions,
+    state,
+    fn(state: CoreState, action: env.Action) -> CoreState {
+      case action {
+        env.StartComponent(h, v) -> {
+          component.send(h, protocol.StartLoad(v))
+          state
         }
-        component.send(h, protocol.Stop)
-        CoreState(..state, monitors: dict.delete(state.monitors, id))
+        env.StopComponent(h) -> {
+          component.send(h, protocol.BeginStop)
+          state
+        }
+        env.ContinueUnload(h) -> {
+          component.send(h, protocol.ContinueUnload)
+          state
+        }
+        env.ShutdownComponent(id, h) -> {
+          case dict.get(state.monitors, id) {
+            Ok(ref) -> process.demonitor(ref)
+            Error(_) -> Nil
+          }
+          component.send(h, protocol.Stop)
+          CoreState(..state, monitors: dict.delete(state.monitors, id))
+        }
       }
-    }
-  })
+    },
+  )
 }
 
-fn finish_settling(state: CoreState, kind: SettleKind) {
+fn finish_settling(state: CoreState, kind: SettleKind) -> CoreState {
   let state = CoreState(..state, env: env.quiesce(state.env))
   case kind {
     Inserting(reply, id) -> reply_value(state, reply, id)
@@ -438,12 +512,12 @@ fn reply_value(
   state: CoreState,
   reply: process.ActorRef(Result(Outcome(a), CoreError)),
   value: a,
-) {
+) -> CoreState {
   process.send(reply, Ok(Outcome(value: value, errors: state.errors)))
   pump(CoreState(..state, work: Idle, errors: []))
 }
 
-fn resolved(state: CoreState, provider) {
+fn resolved(state: CoreState, provider: Option(ComponentId)) -> CoreState {
   case state.work {
     AwaitLookupView(reply, key, caller) ->
       case provider {
@@ -481,7 +555,11 @@ fn published_for(
   }
 }
 
-fn reply_lookup(state: CoreState, reply, value) {
+fn reply_lookup(
+  state: CoreState,
+  reply: process.ActorRef(Result(Outcome(Option(Value)), CoreError)),
+  value: Option(Value),
+) -> CoreState {
   process.send(reply, Ok(Outcome(value: value, errors: state.errors)))
   let state = CoreState(..state, work: Idle, errors: [])
   case env.state(state.env) {
@@ -490,11 +568,15 @@ fn reply_lookup(state: CoreState, reply, value) {
   }
 }
 
-fn down_to_message(_pid, monitor, reason) {
+fn down_to_message(
+  _pid: process.Pid,
+  monitor: process.MonitorRef,
+  reason: String,
+) -> protocol.CoreMessage {
   protocol.ComponentDown(monitor, reason)
 }
 
-fn provider_unresponsive(state: CoreState, provider: ComponentId) {
+fn provider_unresponsive(state: CoreState, provider: ComponentId) -> CoreState {
   case dict.get(state.monitors, provider) {
     Error(_) -> state
     Ok(_) ->
@@ -508,7 +590,11 @@ fn provider_unresponsive(state: CoreState, provider: ComponentId) {
   }
 }
 
-fn component_down(state: CoreState, monitor, reason) {
+fn component_down(
+  state: CoreState,
+  monitor: process.MonitorRef,
+  reason: String,
+) -> CoreState {
   case monitor_owner(state.monitors, monitor) {
     Error(_) -> state
     Ok(id) -> {
@@ -542,7 +628,11 @@ fn component_down(state: CoreState, monitor, reason) {
   }
 }
 
-fn invalidate_lookup(state: CoreState, reply, errors) {
+fn invalidate_lookup(
+  state: CoreState,
+  reply: process.ActorRef(Result(Outcome(Option(Value)), CoreError)),
+  errors: List(EnvError),
+) -> CoreState {
   process.send(reply, Ok(Outcome(value: None, errors: errors)))
   CoreState(..state, work: Idle, errors: [])
 }
@@ -550,8 +640,12 @@ fn invalidate_lookup(state: CoreState, reply, errors) {
 fn monitor_owner(
   monitors: Dict(ComponentId, process.MonitorRef),
   monitor: process.MonitorRef,
-) {
+) -> Result(ComponentId, Nil) {
   dict.to_list(monitors)
-  |> list.find(fn(pair) { pair.1 == monitor })
-  |> result.map(fn(pair) { pair.0 })
+  |> list.find(fn(pair: #(ComponentId, process.MonitorRef)) -> Bool {
+    pair.1 == monitor
+  })
+  |> result.map(fn(pair: #(ComponentId, process.MonitorRef)) -> ComponentId {
+    pair.0
+  })
 }

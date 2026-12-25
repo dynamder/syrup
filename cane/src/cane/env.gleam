@@ -12,6 +12,7 @@ import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/order
 import gleam/string
 
 type DependencyProviders =
@@ -62,19 +63,22 @@ pub type Action {
   ShutdownComponent(ComponentId, component.ComponentHandle)
 }
 
-pub fn new() {
+pub fn new() -> Env {
   Env(state: Stable, entries: dict.new(), providers: dict.new(), next_id: 1)
 }
 
-pub fn state(env: Env) {
+pub fn state(env: Env) -> EnvState {
   env.state
 }
 
-pub fn next_id(env: Env) {
+pub fn next_id(env: Env) -> ComponentId {
   env.next_id
 }
 
-pub fn validate_parent(env: Env, parent: Option(ComponentId)) {
+pub fn validate_parent(
+  env: Env,
+  parent: Option(ComponentId),
+) -> Result(Nil, EnvError) {
   case parent {
     None -> Ok(Nil)
     Some(id) ->
@@ -99,7 +103,10 @@ pub fn parent_of(
   }
 }
 
-pub fn validate_instantiate_parent(env: Env, parent: ComponentId) {
+pub fn validate_instantiate_parent(
+  env: Env,
+  parent: ComponentId,
+) -> Result(Nil, EnvError) {
   case dict.get(env.entries, parent) {
     Error(_) -> Error(InstantiateFailed(parent, None, "parent does not exist"))
     Ok(e) ->
@@ -116,8 +123,8 @@ pub fn add_component(
   env: Env,
   parent: Option(ComponentId),
   schema: ComponentSchema,
-  handle,
-) {
+  handle: component.ComponentHandle,
+) -> #(Env, ComponentId) {
   let id = env.next_id
   let e =
     Entry(
@@ -135,54 +142,68 @@ pub fn add_component(
   #(env, id)
 }
 
-pub fn mark_retired(env: Env, id: ComponentId) {
+pub fn mark_retired(env: Env, id: ComponentId) -> Result(Env, EnvError) {
   case dict.has_key(env.entries, id) {
     True -> Ok(retire_subtree(env, id))
     False -> Error(UnknownComponent(id))
   }
 }
 
-pub fn retire_subtree(env: Env, root: ComponentId) {
+pub fn retire_subtree(env: Env, root: ComponentId) -> Env {
   let targets =
     dict.to_list(env.entries)
-    |> list.filter(fn(pair) { reaches(env, pair.0, root) })
-    |> list.map(fn(pair) { pair.0 })
+    |> list.filter(fn(pair: #(ComponentId, Entry)) -> Bool {
+      reaches(env, pair.0, root)
+    })
+    |> list.map(fn(pair: #(ComponentId, Entry)) -> ComponentId { pair.0 })
   mark_retired_ids(env, targets)
 }
 
-fn retire_descendants(env: Env, root: ComponentId) {
+fn retire_descendants(env: Env, root: ComponentId) -> Env {
   let targets =
     dict.to_list(env.entries)
-    |> list.filter(fn(pair) { pair.0 != root && reaches(env, pair.0, root) })
-    |> list.map(fn(pair) { pair.0 })
+    |> list.filter(fn(pair: #(ComponentId, Entry)) -> Bool {
+      pair.0 != root && reaches(env, pair.0, root)
+    })
+    |> list.map(fn(pair: #(ComponentId, Entry)) -> ComponentId { pair.0 })
   mark_retired_ids(env, targets)
 }
 
-fn mark_retired_ids(env: Env, ids: List(ComponentId)) {
+fn mark_retired_ids(env: Env, ids: List(ComponentId)) -> Env {
   case ids {
     [] -> env
     _ -> {
       let entries =
-        list.fold(ids, env.entries, fn(entries, id) {
-          case dict.get(entries, id) {
-            Error(_) -> entries
-            Ok(e) -> dict.insert(entries, id, Entry(..e, retired: True))
-          }
-        })
+        list.fold(
+          ids,
+          env.entries,
+          fn(entries: Dict(ComponentId, Entry), id: ComponentId) -> Dict(
+            ComponentId,
+            Entry,
+          ) {
+            case dict.get(entries, id) {
+              Error(_) -> entries
+              Ok(e) -> dict.insert(entries, id, Entry(..e, retired: True))
+            }
+          },
+        )
       Env(..env, state: Unstable, entries: entries)
     }
   }
 }
 
-pub fn handle(env: Env, id: ComponentId) {
+pub fn handle(
+  env: Env,
+  id: ComponentId,
+) -> Result(component.ComponentHandle, EnvError) {
   case dict.get(env.entries, id) {
     Ok(e) -> Ok(e.handle)
     Error(_) -> Error(UnknownComponent(id))
   }
 }
 
-pub fn loading_ack(env: Env, id: ComponentId) {
-  change(env, id, fn(e) {
+pub fn loading_ack(env: Env, id: ComponentId) -> Env {
+  change(env, id, fn(e: Entry) -> Entry {
     case e.pending {
       PendingLoad -> Entry(..e, pending: PendingNone)
       _ -> e
@@ -190,14 +211,19 @@ pub fn loading_ack(env: Env, id: ComponentId) {
   })
 }
 
-pub fn activate(env: Env, id: ComponentId, keys: List(Key)) {
+pub fn activate(env: Env, id: ComponentId, keys: List(Key)) -> Env {
   case dict.get(env.entries, id) {
     Error(_) -> env
     Ok(e) -> {
       let namespace = e.schema.namespace
-      let add = fn(acc, key) { dict.insert(acc, #(namespace, key), id) }
+      let add = fn(acc: Dict(ScopedKey, ComponentId), key: Key) -> Dict(
+        ScopedKey,
+        ComponentId,
+      ) {
+        dict.insert(acc, #(namespace, key), id)
+      }
       let providers = list.fold(keys, env.providers, add)
-      change(Env(..env, providers: providers), id, fn(e) {
+      change(Env(..env, providers: providers), id, fn(e: Entry) -> Entry {
         let pending = case e.pending {
           PendingLoad -> PendingNone
           _ -> e.pending
@@ -208,9 +234,9 @@ pub fn activate(env: Env, id: ComponentId, keys: List(Key)) {
   }
 }
 
-pub fn enter_unloading(env: Env, id: ComponentId, blocked) {
+pub fn enter_unloading(env: Env, id: ComponentId, blocked: Bool) -> Env {
   let env =
-    change(env, id, fn(e) {
+    change(env, id, fn(e: Entry) -> Entry {
       let mark = case blocked {
         False -> e.blocked
         True ->
@@ -222,7 +248,7 @@ pub fn enter_unloading(env: Env, id: ComponentId, blocked) {
       let e = Entry(..e, life: LifecycleUnloading, blocked: mark)
       Entry(..e, pending: PendingNone)
     })
-  let keep = fn(_, owner) { owner != id }
+  let keep = fn(_: ScopedKey, owner: ComponentId) -> Bool { owner != id }
   Env(..env, providers: dict.filter(env.providers, keep))
 }
 
@@ -230,7 +256,7 @@ pub fn component_crashed(env: Env, id: ComponentId) -> Result(Env, Nil) {
   case dict.get(env.entries, id) {
     Error(_) -> Error(Nil)
     Ok(_) -> {
-      let keep = fn(_, owner) { owner != id }
+      let keep = fn(_: ScopedKey, owner: ComponentId) -> Bool { owner != id }
       let env =
         Env(
           ..env,
@@ -243,9 +269,9 @@ pub fn component_crashed(env: Env, id: ComponentId) -> Result(Env, Nil) {
   }
 }
 
-pub fn became_inactive(env: Env, id: ComponentId) {
+pub fn became_inactive(env: Env, id: ComponentId) -> Env {
   env
-  |> change(id, fn(e) {
+  |> change(id, fn(e: Entry) -> Entry {
     Entry(
       ..e,
       life: LifecycleInactive,
@@ -301,28 +327,32 @@ pub fn component_namespace(
   }
 }
 
-pub fn plan(env: Env) {
+pub fn plan(env: Env) -> #(Env, List(Action)) {
   let #(env, stops) = drop_retired(env)
   let ids = dict.keys(env.entries) |> list.sort(int.compare)
   let #(env, actions) =
-    list.fold(ids, #(env, []), fn(acc, id) {
-      let #(env, actions) = acc
-      case dict.get(env.entries, id) {
-        Error(_) -> acc
-        Ok(e) ->
-          case decide(env, id, e) {
-            #(env, None) -> #(env, actions)
-            #(env, Some(a)) -> #(env, [a, ..actions])
-          }
-      }
-    })
+    list.fold(
+      ids,
+      #(env, []),
+      fn(acc: #(Env, List(Action)), id: ComponentId) -> #(Env, List(Action)) {
+        let #(env, actions) = acc
+        case dict.get(env.entries, id) {
+          Error(_) -> acc
+          Ok(e) ->
+            case decide(env, id, e) {
+              #(env, None) -> #(env, actions)
+              #(env, Some(a)) -> #(env, [a, ..actions])
+            }
+        }
+      },
+    )
   #(env, list.append(stops, list.reverse(actions)))
 }
 
-pub fn is_quiescent(env: Env) {
+pub fn is_quiescent(env: Env) -> Bool {
   env.entries
   |> dict.values
-  |> list.all(fn(e) {
+  |> list.all(fn(e: Entry) -> Bool {
     case e.pending, e.retired, e.life {
       PendingNone, False, LifecycleActive -> True
       PendingNone, False, LifecycleInactive -> True
@@ -331,34 +361,46 @@ pub fn is_quiescent(env: Env) {
   })
 }
 
-pub fn quiesce(env: Env) {
+pub fn quiesce(env: Env) -> Env {
   Env(..env, state: Stable)
 }
 
-fn fingerprint(view: DependencyProviders) {
+fn fingerprint(view: DependencyProviders) -> String {
   view
   |> dict.to_list
-  |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
-  |> list.map(fn(e) { e.0 <> "=" <> int.to_string(e.1) })
+  |> list.sort(
+    fn(a: #(Key, ComponentId), b: #(Key, ComponentId)) -> order.Order {
+      string.compare(a.0, b.0)
+    },
+  )
+  |> list.map(fn(e: #(Key, ComponentId)) -> String {
+    e.0 <> "=" <> int.to_string(e.1)
+  })
   |> string.join(",")
 }
 
-fn drop_retired(env: Env) {
+fn drop_retired(env: Env) -> #(Env, List(Action)) {
   dict.to_list(env.entries)
-  |> list.fold(#(env, []), fn(acc, pair) {
-    let #(id, e) = pair
-    case e.retired, e.life {
-      True, LifecycleInactive -> {
-        let #(next, stops) = acc
-        let next = Env(..next, entries: dict.delete(next.entries, id))
-        #(next, [ShutdownComponent(id, e.handle), ..stops])
+  |> list.fold(
+    #(env, []),
+    fn(acc: #(Env, List(Action)), pair: #(ComponentId, Entry)) -> #(
+      Env,
+      List(Action),
+    ) {
+      let #(id, e) = pair
+      case e.retired, e.life {
+        True, LifecycleInactive -> {
+          let #(next, stops) = acc
+          let next = Env(..next, entries: dict.delete(next.entries, id))
+          #(next, [ShutdownComponent(id, e.handle), ..stops])
+        }
+        _, _ -> acc
       }
-      _, _ -> acc
-    }
-  })
+    },
+  )
 }
 
-fn decide(env: Env, id: ComponentId, e: Entry) {
+fn decide(env: Env, id: ComponentId, e: Entry) -> #(Env, Option(Action)) {
   case e.pending, e.life {
     PendingNone, LifecycleInactive ->
       case resolve_view(env, e.schema.namespace, e.schema.deps) {
@@ -379,7 +421,12 @@ fn decide(env: Env, id: ComponentId, e: Entry) {
   }
 }
 
-fn start_inactive(env: Env, id: ComponentId, e: Entry, view) {
+fn start_inactive(
+  env: Env,
+  id: ComponentId,
+  e: Entry,
+  view: DependencyProviders,
+) -> #(Env, Option(Action)) {
   let blocked = e.blocked == Some(fingerprint(view))
   let free = claims_clear(env, id, e.schema.namespace, e.schema.provides)
   case blocked || !free {
@@ -398,7 +445,7 @@ fn start_inactive(env: Env, id: ComponentId, e: Entry, view) {
   }
 }
 
-fn live(env: Env, id: ComponentId, e: Entry) {
+fn live(env: Env, id: ComponentId, e: Entry) -> #(Env, Option(Action)) {
   let dead =
     e.retired
     || case resolve_view(env, e.schema.namespace, e.schema.deps) {
@@ -414,29 +461,40 @@ fn live(env: Env, id: ComponentId, e: Entry) {
   }
 }
 
-fn put(env: Env, id: ComponentId, e: Entry) {
+fn put(env: Env, id: ComponentId, e: Entry) -> Env {
   Env(..env, entries: dict.insert(env.entries, id, e))
 }
 
-fn change(env: Env, id: ComponentId, update: fn(Entry) -> Entry) {
+fn change(env: Env, id: ComponentId, update: fn(Entry) -> Entry) -> Env {
   case dict.get(env.entries, id) {
     Error(_) -> env
     Ok(e) -> put(env, id, update(e))
   }
 }
 
-fn resolve_view(env: Env, namespace: Namespace, deps: List(Key)) {
-  list.try_fold(deps, dict.new(), fn(acc, key) {
-    case dict.get(env.providers, #(namespace, key)) {
-      Error(_) -> Error(Nil)
-      Ok(pid) ->
-        case dict.get(env.entries, pid) {
-          Ok(Entry(life: LifecycleActive, retired: False, ..)) ->
-            Ok(dict.insert(acc, key, pid))
-          _ -> Error(Nil)
-        }
-    }
-  })
+fn resolve_view(
+  env: Env,
+  namespace: Namespace,
+  deps: List(Key),
+) -> Result(DependencyProviders, Nil) {
+  list.try_fold(
+    deps,
+    dict.new(),
+    fn(acc: Dict(Key, ComponentId), key: Key) -> Result(
+      Dict(Key, ComponentId),
+      Nil,
+    ) {
+      case dict.get(env.providers, #(namespace, key)) {
+        Error(_) -> Error(Nil)
+        Ok(pid) ->
+          case dict.get(env.entries, pid) {
+            Ok(Entry(life: LifecycleActive, retired: False, ..)) ->
+              Ok(dict.insert(acc, key, pid))
+            _ -> Error(Nil)
+          }
+      }
+    },
+  )
 }
 
 fn claims_clear(
@@ -444,10 +502,10 @@ fn claims_clear(
   id: ComponentId,
   namespace: Namespace,
   provides: List(Key),
-) {
+) -> Bool {
   env.entries
   |> dict.to_list
-  |> list.all(fn(pair) {
+  |> list.all(fn(pair: #(ComponentId, Entry)) -> Bool {
     let #(other_id, other) = pair
     other_id == id
     || !claiming(other.life)
@@ -456,7 +514,7 @@ fn claims_clear(
   })
 }
 
-fn claiming(life: Lifecycle) {
+fn claiming(life: Lifecycle) -> Bool {
   life == LifecycleLoading || life == LifecycleActive
 }
 
@@ -465,10 +523,10 @@ fn has_dependents(
   id: ComponentId,
   namespace: Namespace,
   provides: List(Key),
-) {
+) -> Bool {
   env.entries
   |> dict.to_list
-  |> list.any(fn(pair) {
+  |> list.any(fn(pair: #(ComponentId, Entry)) -> Bool {
     let #(other_id, other) = pair
     other_id != id
     && other.life != LifecycleInactive
@@ -477,11 +535,11 @@ fn has_dependents(
   })
 }
 
-fn shares(left: List(Key), right: List(Key)) {
-  list.any(left, fn(key) { list.contains(right, key) })
+fn shares(left: List(Key), right: List(Key)) -> Bool {
+  list.any(left, fn(key: Key) -> Bool { list.contains(right, key) })
 }
 
-fn reaches(env: Env, id: ComponentId, root: ComponentId) {
+fn reaches(env: Env, id: ComponentId, root: ComponentId) -> Bool {
   case id == root {
     True -> True
     False ->
