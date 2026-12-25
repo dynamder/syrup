@@ -30,16 +30,12 @@ pub type Effect {
 }
 
 pub type EffectOp {
-  Next(action: EffectAction)
-  Done
-  Abort
-}
-
-pub type EffectAction {
   Provide(key: Key, value: Value)
   Call(key: Key, op: String, arg: Dynamic)
   Instantiate(schema: ComponentSchema)
   RunCustom(run: Custom)
+  Done
+  Abort
 }
 
 pub type ComponentSchema {
@@ -122,8 +118,8 @@ pub fn advance(
   }
 }
 
-/// Encodes `value` as a Provide action for `key_schema.name`.
-pub fn provide(key_schema: KeySchema, value: a) -> EffectAction {
+/// Encodes `value` as a Provide op for `key_schema.name`.
+pub fn provide(key_schema: KeySchema, value: a) -> EffectOp {
   Provide(key_schema.name, process.to_dynamic(value))
 }
 

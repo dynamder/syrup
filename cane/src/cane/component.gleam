@@ -138,7 +138,13 @@ fn run_loading(state: ActorState) -> ActorState {
             Ok(False) -> unload(state, [], False)
             Ok(True) ->
               case eff.advance(effect, input) {
-                #(eff.Next(action), next) -> apply_action(state, action, next)
+                #(eff.Provide(key, value), next) ->
+                  provide(state, key, value, next)
+                #(eff.Call(key, op, arg), next) ->
+                  handle_call(state, key, op, arg, next)
+                #(eff.Instantiate(schema), next) ->
+                  instantiate(state, schema, next)
+                #(eff.RunCustom(run), next) -> start_custom(state, run, next)
                 #(eff.Done, _) -> activate(state)
                 #(eff.Abort, _) -> unload(state, [], True)
               }
@@ -161,19 +167,6 @@ fn check_dependency_providers(state: ActorState) -> Result(Bool, String) {
     Ok(Ok(target)) -> Ok(target == state.dependency_providers)
     Ok(Error(_)) -> Error("view unavailable")
     Error(reason) -> Error(reason)
-  }
-}
-
-fn apply_action(
-  state: ActorState,
-  action: eff.EffectAction,
-  next: eff.Effect,
-) -> ActorState {
-  case action {
-    eff.Provide(key, value) -> provide(state, key, value, next)
-    eff.Call(key, op, arg) -> handle_call(state, key, op, arg, next)
-    eff.RunCustom(run) -> start_custom(state, run, next)
-    eff.Instantiate(schema) -> instantiate(state, schema, next)
   }
 }
 

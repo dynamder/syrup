@@ -35,7 +35,7 @@ fn provider_schema(schema: KeySchema, value: a) -> eff.ComponentSchema {
     "provider-" <> namespace_label(schema.namespace) <> "-" <> schema.name,
     fn() -> eff.Effect {
       eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-        #(eff.Next(eff.provide(schema, value)), support.done())
+        #(eff.provide(schema, value), support.done())
       })
     },
   )
@@ -90,7 +90,7 @@ fn service_schema(
 ) -> eff.ComponentSchema {
   eff.schema("service-" <> value, fn() -> eff.Effect {
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-      #(eff.Next(eff.provide(schema, value)), support.done())
+      #(eff.provide(schema, value), support.done())
     })
   })
   |> eff.in_namespace(schema.namespace)
@@ -106,13 +106,13 @@ fn observer_schema(
   let after =
     eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       case eff.decode_outcome(string_decoder, last) {
-        Ok(text) -> #(eff.Next(eff.provide(observed, text)), support.done())
+        Ok(text) -> #(eff.provide(observed, text), support.done())
         Error(_) -> #(eff.Abort, support.done())
       }
     })
   eff.schema("observer", fn() -> eff.Effect {
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-      #(eff.Next(eff.Call(service.name, "get", dynamic.nil())), after)
+      #(eff.Call(service.name, "get", dynamic.nil()), after)
     })
   })
   |> eff.in_namespace(observed.namespace)
@@ -153,7 +153,7 @@ pub fn contract_schema_scopes_namespace_and_provides_test() -> Nil {
   let provider =
     eff.schema("limits", fn() -> eff.Effect {
       eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-        #(eff.Next(eff.provide(limit, 7)), support.done())
+        #(eff.provide(limit, 7), support.done())
       })
     })
     |> eff.in_namespace(limit.namespace)
@@ -174,7 +174,7 @@ pub fn contract_schema_scopes_namespace_and_provides_test() -> Nil {
   let default_provider =
     eff.schema("default-limits", fn() -> eff.Effect {
       eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-        #(eff.Next(eff.provide(default_limit, 9)), support.done())
+        #(eff.provide(default_limit, 9), support.done())
       })
     })
     |> eff.provides([default_limit.name])

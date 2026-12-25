@@ -153,7 +153,7 @@ fn lookup(env: &Environment, caller: ComponentId, key: Key) -> Option<&Value> {
 
 不需要 key：
 
-- 没有共享、没有替换需求的一次性 OS/终端 I/O；直接走 `EffectAction::RunCustom(fn() -> Dynamic)`。
+- 没有共享、没有替换需求的一次性 OS/终端 I/O；直接走 `EffectOp::RunCustom(fn() -> Dynamic)`。
 - 只有需要自动补偿时，才让 Custom 闭包自己登记 inverse/undo。
 
 ## 2. 分层状态机
@@ -226,20 +226,16 @@ pub type Effect {
 }
 
 pub type EffectOp {
-  Next(action: EffectAction)
+  Provide(key: Key, value: Value)
+  Call(key: Key, op: String, arg: Dynamic)
+  Instantiate(schema: ComponentSchema)
+  RunCustom(run: Custom)
   Done
   Abort
 }
 
 type Custom =
   fn() -> Dynamic
-
-pub type EffectAction {
-  Provide(key: Key, value: Value)
-  Call(key: Key, op: String, arg: Dynamic)
-  Instantiate(schema: ComponentSchema)
-  RunCustom(run: Custom)
-}
 
 pub type EffectFeedback {
   Nothing
@@ -271,12 +267,12 @@ impl Effect for InitEffect {
         match self.phase {
             InitPhase::StartDb => {
                 self.phase = InitPhase::WaitDb;
-                EffectOp::Next(EffectAction::RunCustom(|| start_db()))
+                EffectOp::RunCustom(|| start_db())
             }
             InitPhase::WaitDb => match last {
                 EffectFeedback::Custom(v) if is_ok(&v) => {
                     self.phase = InitPhase::WaitLogin;
-                    EffectOp::Next(EffectAction::RunCustom(|| login()))
+                    EffectOp::RunCustom(|| login())
                 }
                 _ => {
                     self.phase = InitPhase::Done;
@@ -292,9 +288,9 @@ impl Effect for InitEffect {
 
 运行时只保存 `Effect` 闭包状态机；分支、循环、重试、失败都在 `next` 的状态机里表达。
 
-### 2.4 EffectAction 的产出去向
+### 2.4 EffectOp 的产出去向
 
-| EffectAction | 修改哪里 | 逆操作去向 | 结果回喂 |
+| EffectOp | 修改哪里 | 逆操作去向 | 结果回喂 |
 |---|---|---|---|
 | `Provide` | 当前 Component 的本地 `SymbolTable`（`symbol_table.bind`） | 当前 Component.undo（`RemoveOwnBinding`） | `EffectFeedback::Nothing` |
 | `Call` | provider Component 的本地 `SymbolTable`（`symbol_table.call`） | 当前 Component.undo（`RestoreProviderValue(previous)`） | `EffectFeedback::Value(outcome)` |
@@ -364,7 +360,7 @@ BEAM 函数是一等值，可放消息/结构；但跨节点需模块已加载�
 - `symbol_table.gleam`：组件本地动态语言式环境 — `Value`（`Dynamic`）、`OperationHandler`、`Binding(value, operations)`、opaque `SymbolTable` 及环境操作 `empty/bind/unbind/get/value/has_key/keys/restore/call`。
 - `provider_index.gleam`：分布式路由与 claims 索引 — opaque `ProviderIndex(provider)`、view 别名 `DependencyProviders(provider)`、`new_providers/claims_available/claim/publish/withdraw_provider/resolve/provider_of/is_published`。
 - `component_id.gleam`：不透明组件身份与运行时拥有的 id 分配 — opaque `ComponentId`、opaque `Generator`、`new_generator/allocate/compare/format`；只能通过生成器分配，无 `Int` 互转，`format` 仅用于显示/fingerprint，`compare` 用于确定性排序。
-- `effect.gleam`：effect 协议与 schema 构建 — `Effect/EffectOp/EffectAction/EffectFeedback/Undo`、`ComponentSchema`、`SchemaBuilder`、`advance/provide/decode_outcome/register_undo`。
+- `effect.gleam`：effect 协议与 schema 构建 — `Effect/EffectOp（Provide/Call/Instantiate/RunCustom/Done/Abort）/EffectFeedback/Undo`、`ComponentSchema`、`SchemaBuilder`、`advance/provide/decode_outcome/register_undo`。
 - `env.gleam`：Environment — `EnvState`、组件 registry、生命周期与调度、运行时拥有的 id 分配、`ProviderIndex`。
 - `component.gleam`：组件 actor — 生命周期阶段、effect 迭代、本地 `SymbolTable`、undo 栈、依赖 provider view。
 - `core.gleam`：core orchestrator actor；`protocol.gleam`：actor 消息协议与跨层错误/结果；`supervisor.gleam`：固定运行时监督；`demo.gleam`：可运行演示。

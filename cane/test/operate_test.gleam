@@ -79,14 +79,14 @@ fn call_record_outcome(
     eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       case last {
         eff.Value(outcome) -> #(
-          eff.Next(eff.Provide(outcome_key, outcome)),
+          eff.Provide(outcome_key, outcome),
           support.done(),
         )
         _ -> #(eff.Abort, support.done())
       }
     })
   eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Next(eff.Call(key:, op:, arg:)), after)
+    #(eff.Call(key:, op:, arg:), after)
   })
 }
 
@@ -98,7 +98,7 @@ fn provide_then_call(
 ) -> eff.Effect {
   let remaining = support.once(eff.Call(key:, op:, arg:))
   eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Next(eff.Provide(key, initial)), remaining)
+    #(eff.Provide(key, initial), remaining)
   })
 }
 

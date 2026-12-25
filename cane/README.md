@@ -19,7 +19,7 @@ Cane is a Gleam component runtime built on a layered lifecycle state machine and
 - `cane/symbol_table` defines `Value` (`Dynamic`), `OperationHandler`, `Binding(value, operations)`, and the opaque local `SymbolTable` environment with `empty`, `bind`, `unbind`, `get`, `value`, `has_key`, `keys`, `restore`, and `call`.
 - `cane/provider_index` defines the generic `ProviderIndex(provider)` for provider claims, publications, resolution, and withdrawal, plus the `DependencyProviders(provider)` view alias.
 - `eff.schema(name, effect)` starts a `SchemaBuilder`; pipe through `in_namespace`, `requires`, `provides`, and `operation`, then finish with `build`.
-- `eff.EffectAction` has `Provide`, `Call`, `Instantiate`, and `RunCustom`. `eff.EffectFeedback` carries `Nothing`, `Value`, `Component`, and `Custom`; `eff.Undo` records `RemoveOwnBinding`, `RestoreProviderValue`, `RetireChild`, and `CustomUndo` on a LIFO stack.
+- `eff.EffectOp` is the flattened effect result with `Provide`, `Call`, `Instantiate`, `RunCustom`, `Done`, and `Abort`. `eff.EffectFeedback` carries `Nothing`, `Value`, `Component`, and `Custom`; `eff.Undo` records `RemoveOwnBinding`, `RestoreProviderValue`, `RetireChild`, and `CustomUndo` on a LIFO stack.
 - `eff.provide` and `eff.decode_outcome` are the typed key helpers.
 - `cane/component_id` defines opaque `ComponentId` and opaque `Generator`. Ids are allocated only by the runtime: `env.allocate_id` / `env.insert_component` (used by `core.insert` and `Instantiate`) or `env.add_component`; standalone actors and tests use an isolated `component_id.new_generator()` plus `component_id.allocate`. There is no `Int` <-> `ComponentId` conversion. Compare ids with `==`, sort with `component_id.compare`, and use `component_id.format` for display or fingerprints only (never parse it back).
 
@@ -54,7 +54,7 @@ pub fn main() -> Nil {
   let provider =
     eff.schema("greeter", fn() -> eff.Effect {
       eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-        #(eff.Next(eff.provide(greeting, "hello")), done())
+        #(eff.provide(greeting, "hello"), done())
       })
     })
     |> eff.provides([greeting.name])
@@ -108,7 +108,7 @@ Every `ComponentSchema` carries an opaque `Namespace`. Registry providers, claim
 
 `cane/key` defines `KeySchema(namespace, name, ops)`, constructed with `key.key_schema(namespace, name, ops) -> Result(KeySchema, String)`; it rejects empty or whitespace-only key names. `key.scope_key_schema(key_schema, namespace)` returns the same key and ops scoped in another namespace.
 
-- `eff.provide(key_schema, value)` encodes a typed value as `Provide(key, value)`. The action carries only the key and publishes in the component schema's namespace, so align the builder with `eff.in_namespace(builder, key_schema.namespace)` and `eff.provides(builder, [key_schema.name])`.
+- `eff.provide(key_schema, value)` encodes a typed value as `Provide(key, value)`. The op carries only the key and publishes in the component schema's namespace, so align the builder with `eff.in_namespace(builder, key_schema.namespace)` and `eff.provides(builder, [key_schema.name])`.
 - Decoding a stored `Value` simply calls the user's decoder.
 - `eff.decode_outcome(decoder, feedback)` decodes only `EffectFeedback::Value`; `EffectFeedback::Custom`, `EffectFeedback::Component`, and `EffectFeedback::Nothing` are errors, so side-effect results are never mistaken for key values.
 
@@ -118,10 +118,10 @@ The kernel does not interpret key semantics. An `OperationHandler` (defined in `
 
 `core.replace(core, old_id, schema)` is the production replacement flow: retire the old provider and settle, then insert the replacement and settle. Dependents of the old provider unload during the retirement settle, then reactivate after the new provider becomes `Active` and re-run their effects against the new value.
 
-## Custom actions and failure semantics
+## Custom ops and failure semantics
 
 - `Custom = fn() -> Dynamic` runs in a separate OTP worker process; its return value comes back as `EffectFeedback::Custom(Dynamic)` and is never treated as a key value. A closure can call `eff.register_undo(fn() -> Nil)` to append compensations to the component undo stack (LIFO); registered compensations are preserved even if the closure raises.
-- Foreign `Call` actions wait up to 1 second (`call_timeout_ms`). A provider DOWN or timeout becomes an explicit error instead of a hung call. On timeout the caller reports the provider unresponsive, the core terminates it through the OTP monitor/DOWN crash path, the provider's local `SymbolTable` (including any late write) is discarded, and dependents unload.
+- Foreign `Call` ops wait up to 1 second (`call_timeout_ms`). A provider DOWN or timeout becomes an explicit error instead of a hung call. On timeout the caller reports the provider unresponsive, the core terminates it through the OTP monitor/DOWN crash path, the provider's local `SymbolTable` (including any late write) is discarded, and dependents unload.
 - Core queries (`CheckView`, provider-handle lookup) use safe calls; a core failure surfaces `CoreUnavailable` and unloads the caller rather than crashing the component actor.
 
 ## Demo
@@ -153,7 +153,7 @@ Project layout, in the spirit of the Gleam stdlib (one important type plus its o
 - `cane/symbol_table`: local dynamic-language-style environment — `Value`, `OperationHandler`, `Binding(value, operations)`, and opaque `SymbolTable` with its environment operations.
 - `cane/provider_index`: distributed routing and claims index — opaque `ProviderIndex(provider)`, `DependencyProviders(provider)`, claims/publication/resolution/withdrawal.
 - `cane/component_id`: opaque component identity — `ComponentId`, opaque `Generator`, `new_generator`, `allocate`, `compare`, `format`; runtime-owned allocation with no integer conversion.
-- `cane/effect`: effect protocol and schema builder — `Effect`, `EffectOp`, `EffectAction`, `EffectFeedback`, `Undo`, `ComponentSchema`, `SchemaBuilder`, `advance`, `provide`, `decode_outcome`, `register_undo`.
+- `cane/effect`: effect protocol and schema builder — `Effect`, `EffectOp`, `EffectFeedback`, `Undo`, `ComponentSchema`, `SchemaBuilder`, `advance`, `provide`, `decode_outcome`, `register_undo`.
 - `cane/env`: environment — component registry, lifecycle, scheduling, runtime-owned `ComponentId` allocation, and `ProviderIndex`.
 - `cane/component`: component actor — lifecycle phase, effect iterator, local `SymbolTable`, undo stack, dependency view.
 - `cane/core`: core orchestrator actor; `cane/protocol`: actor messages and cross-layer results/errors; `cane/supervisor`: fixed runtime supervision; `cane/demo`: human-runnable demo.

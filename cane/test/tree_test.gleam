@@ -24,13 +24,13 @@ fn instantiate_then_provide(
       case last {
         eff.Component(child_id) -> {
           process.send(report, #(tag, child_id))
-          #(eff.Next(eff.Provide(key, value)), support.done())
+          #(eff.Provide(key, value), support.done())
         }
         _ -> #(eff.Abort, support.done())
       }
     })
   eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Next(eff.Instantiate(child)), after)
+    #(eff.Instantiate(child), after)
   })
 }
 
@@ -182,13 +182,13 @@ fn parent_gate_effect(
       case last {
         eff.Component(child_id) -> {
           process.send(report, #("child", child_id))
-          #(eff.Next(eff.RunCustom(blocking_run(gate_report))), after_custom)
+          #(eff.RunCustom(blocking_run(gate_report)), after_custom)
         }
         _ -> #(eff.Abort, support.done())
       }
     })
   eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Next(eff.Instantiate(child)), after)
+    #(eff.Instantiate(child), after)
   })
 }
 
@@ -206,13 +206,13 @@ fn parent_panic_effect(
       case last {
         eff.Component(child_id) -> {
           process.send(report, #("child", child_id))
-          #(eff.Next(eff.RunCustom(blocking_run(gate_report))), after_custom)
+          #(eff.RunCustom(blocking_run(gate_report)), after_custom)
         }
         _ -> #(eff.Abort, support.done())
       }
     })
   eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Next(eff.Instantiate(child)), after)
+    #(eff.Instantiate(child), after)
   })
 }
 
@@ -467,7 +467,7 @@ pub fn child_crash_propagates_to_parent_test() -> Nil {
   let child =
     eff.schema("child", fn() -> eff.Effect {
       eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-        #(eff.Next(eff.RunCustom(child_run)), child_after)
+        #(eff.RunCustom(child_run), child_after)
       })
     })
     |> eff.build()
@@ -484,7 +484,7 @@ pub fn child_crash_propagates_to_parent_test() -> Nil {
   let parent =
     eff.schema("parent", fn() -> eff.Effect {
       eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-        #(eff.Next(eff.Instantiate(child)), parent_after)
+        #(eff.Instantiate(child), parent_after)
       })
     })
     |> eff.build()

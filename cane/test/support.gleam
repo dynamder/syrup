@@ -36,9 +36,9 @@ pub fn abort() -> eff.Effect {
   })
 }
 
-pub fn once(action: eff.EffectAction) -> eff.Effect {
+pub fn once(action: eff.EffectOp) -> eff.Effect {
   eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Next(action), done())
+    #(action, done())
   })
 }
 
@@ -78,7 +78,7 @@ pub fn provide_effect(entries: List(#(Key, Dynamic))) -> eff.Effect {
     [entry, ..rest] -> {
       let #(key, value) = entry
       eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-        #(eff.Next(eff.Provide(key, value)), remaining_effect(rest))
+        #(eff.Provide(key, value), remaining_effect(rest))
       })
     }
   }
@@ -93,7 +93,7 @@ fn remaining_effect(entries: List(#(Key, Dynamic))) -> eff.Effect {
     [entry, ..rest] -> {
       let #(key, value) = entry
       eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-        #(eff.Next(eff.Provide(key, value)), remaining_effect(rest))
+        #(eff.Provide(key, value), remaining_effect(rest))
       })
     }
   }
@@ -105,7 +105,7 @@ pub fn provide_then_abort(key: Key, value: Dynamic) -> eff.Effect {
       #(eff.Abort, done())
     })
   eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Next(eff.Provide(key, value)), aborting)
+    #(eff.Provide(key, value), aborting)
   })
 }
 
@@ -121,15 +121,12 @@ pub fn custom_then_provide_effect(
   let after_custom =
     eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       case last {
-        eff.Custom(value) -> #(
-          eff.Next(eff.Provide(key, transform(value))),
-          done_effect,
-        )
+        eff.Custom(value) -> #(eff.Provide(key, transform(value)), done_effect)
         _ -> #(eff.Abort, done())
       }
     })
   eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Next(eff.RunCustom(run)), after_custom)
+    #(eff.RunCustom(run), after_custom)
   })
 }
 
@@ -164,6 +161,6 @@ pub fn custom_then_done_effect(run: eff.Custom) -> eff.Effect {
       }
     })
   eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Next(eff.RunCustom(run)), after)
+    #(eff.RunCustom(run), after)
   })
 }

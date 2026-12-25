@@ -116,11 +116,11 @@ pub fn component_owns_table_and_transitions_test() -> Result(
   }
   let gated =
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-      #(eff.Next(eff.RunCustom(run)), done_after_custom())
+      #(eff.RunCustom(run), done_after_custom())
     })
   let effect =
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-      #(eff.Next(eff.Provide("k", dynamic.string("hidden"))), gated)
+      #(eff.Provide("k", dynamic.string("hidden")), gated)
     })
   let schema =
     eff.schema("owner", fn() -> eff.Effect { effect })
@@ -185,7 +185,7 @@ pub fn component_loading_lands_custom_then_stops_test() -> Result(
     eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       case last {
         eff.Custom(_) -> #(
-          eff.Next(eff.Provide("second", dynamic.string("no"))),
+          eff.Provide("second", dynamic.string("no")),
           support.done(),
         )
         _ -> #(eff.Abort, support.done())
@@ -193,11 +193,11 @@ pub fn component_loading_lands_custom_then_stops_test() -> Result(
     })
   let custom_action =
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-      #(eff.Next(eff.RunCustom(run)), after_custom)
+      #(eff.RunCustom(run), after_custom)
     })
   let effect =
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-      #(eff.Next(eff.Provide("k", dynamic.string("hidden"))), custom_action)
+      #(eff.Provide("k", dynamic.string("hidden")), custom_action)
     })
   let schema =
     eff.schema("diverter", fn() -> eff.Effect { effect })
@@ -237,11 +237,11 @@ pub fn loading_boundary_stops_on_view_change_test() -> Nil {
   let #(core, events) = start_fake_core([Ok(initial), Ok(changed)], Ok(changed))
   let second =
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-      #(eff.Next(eff.Provide("b", dynamic.string("two"))), support.done())
+      #(eff.Provide("b", dynamic.string("two")), support.done())
     })
   let first =
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-      #(eff.Next(eff.Provide("a", dynamic.string("one"))), second)
+      #(eff.Provide("a", dynamic.string("one")), second)
     })
   let schema =
     eff.schema("pipeline", fn() -> eff.Effect { first })
@@ -337,7 +337,7 @@ fn instantiate_effect(child: eff.ComponentSchema) -> eff.Effect {
       }
     })
   eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Next(eff.Instantiate(child)), after)
+    #(eff.Instantiate(child), after)
   })
 }
 

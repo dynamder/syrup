@@ -36,7 +36,7 @@ fn bool_text(flag: Bool) -> String {
 
 fn provide_effect(schema: KeySchema, value: a) -> eff.Effect {
   eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Next(eff.provide(schema, value)), done())
+    #(eff.provide(schema, value), done())
   })
 }
 
@@ -84,13 +84,13 @@ fn observer(service: KeySchema, observed: KeySchema) -> eff.ComponentSchema {
   let after =
     eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       case eff.decode_outcome(decode_string, last) {
-        Ok(text) -> #(eff.Next(eff.provide(observed, text)), done())
+        Ok(text) -> #(eff.provide(observed, text), done())
         Error(_) -> #(eff.Abort, done())
       }
     })
   eff.schema("observer", fn() -> eff.Effect {
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-      #(eff.Next(eff.Call(service.name, "get", dynamic.nil())), after)
+      #(eff.Call(service.name, "get", dynamic.nil()), after)
     })
   })
   |> eff.in_namespace(observed.namespace)
@@ -114,7 +114,7 @@ fn instantiate_child(
       }
     })
   eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    #(eff.Next(eff.Instantiate(child)), after)
+    #(eff.Instantiate(child), after)
   })
 }
 
