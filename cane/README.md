@@ -16,7 +16,7 @@ Cane is a Gleam component runtime built on a layered lifecycle state machine and
 - `core.settle(core)` drives the environment until stable and returns accumulated errors.
 - `core.lookup(core, caller, key)` resolves `key` within the caller component's schema namespace and reads the published provider value.
 - `cane/key` defines `Key`, opaque `Namespace`, `ScopedKey`, `KeySchema`, and their validation/scoping helpers.
-- `cane/symbol_table` defines `Value` (`Dynamic`), `OperationHandler`, `Binding(value, operations)`, and the opaque local `SymbolTable` environment with `empty`, `bind`, `unbind`, `get`, `value`, `has_key`, `keys`, `restore`, and `call`.
+- `cane/symbol_table` defines `Value` (`Dynamic`), `OperationHandler`, `Binding(value, operations)`, and the opaque local `SymbolTable` environment with `empty`, `bind`, `unbind`, `get`, `value`, `has_key`, `keys`, `rebind_value`, `rebind_ops`, and `call`.
 - `cane/provider_index` defines the generic `ProviderIndex(provider)` for provider claims, publications, resolution, and withdrawal, plus the `DependencyProviders(provider)` view alias.
 - `eff.schema(name, effect)` starts a `SchemaBuilder`; pipe through `in_namespace`, `requires`, `provides`, and `operation`, then finish with `build`.
 - `eff.EffectOp` is the flattened effect result with `Provide`, `Call`, `Instantiate`, `RunCustom`, `Done`, and `Abort`. `eff.EffectFeedback` carries `Nothing`, `Value`, `Component`, and `Custom`; `eff.Undo` records `RemoveOwnBinding`, `RestoreProviderValue`, `RetireChild`, and `CustomUndo` on a LIFO stack.
@@ -77,7 +77,7 @@ Each component actor owns a local `SymbolTable`. It is a dynamic-language-style 
 - `symbol_table.bind(table, key, value, operations)` inserts a binding and rejects duplicate keys.
 - `symbol_table.get(table, key)` returns the `Binding`; `symbol_table.value(table, key)` returns the current value. `has_key` and `keys` inspect the environment; `keys` returns an arbitrary list, so callers sort when order matters.
 - `symbol_table.call(table, key, op, arg)` looks up the binding and its per-operation handler, invokes `handler(arg, Some(current_value))`, and returns the updated table, `Some(previous_value)`, and the outcome. Missing bindings, unknown operations, and handler errors are explicit `Error` values. Handler panics are not caught and still crash the provider actor.
-- `symbol_table.restore(table, key, previous)` restores a previous value while preserving operations when `Some`, or removes the binding when `None`. A missing binding is an explicit error.
+- `symbol_table.rebind_value(table, key, value)` replaces an existing binding's value and keeps its operations; `symbol_table.rebind_ops(table, key, operations)` replaces its operations and keeps the value. Both report a missing binding as an explicit error. Removal is `symbol_table.unbind(table, key)`.
 - `symbol_table.unbind(table, key)` removes a binding.
 
 `ProviderIndex(provider)` in `cane/provider_index` tracks claims, published providers, and dependency resolution by `ScopedKey`. It is routing/claims scheduling infrastructure and never stores bindings. `Env` owns the component registry and `ProviderIndex`; binding values and operations live in each component's local `SymbolTable`.

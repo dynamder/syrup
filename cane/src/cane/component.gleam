@@ -364,7 +364,7 @@ fn restore_binding_reply(
   key: Key,
   previous: Option(Value),
 ) -> actor.Next(ActorState, protocol.ComponentMessage) {
-  case symbol_table.restore(state.bindings, key, previous) {
+  case restore_previous_value(state.bindings, key, previous) {
     Ok(bindings) -> {
       process.send(reply, Ok(Nil))
       actor.continue(ActorState(..state, bindings: bindings))
@@ -373,6 +373,17 @@ fn restore_binding_reply(
       process.send(reply, Error(reason))
       actor.continue(state)
     }
+  }
+}
+
+fn restore_previous_value(
+  bindings: symbol_table.SymbolTable,
+  key: Key,
+  previous: Option(Value),
+) -> Result(symbol_table.SymbolTable, String) {
+  case previous {
+    Some(value) -> symbol_table.rebind_value(bindings, key, value)
+    None -> Ok(symbol_table.unbind(bindings, key))
   }
 }
 
@@ -541,7 +552,7 @@ fn apply_undo(
     eff.RestoreProviderValue(provider, key, previous) ->
       case provider == state.id {
         True ->
-          case symbol_table.restore(state.bindings, key, previous) {
+          case restore_previous_value(state.bindings, key, previous) {
             Ok(bindings) -> #(ActorState(..state, bindings: bindings), [])
             Error(reason) -> #(state, [UndoFailed(state.id, reason)])
           }

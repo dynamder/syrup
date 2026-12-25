@@ -3,7 +3,7 @@
 import cane/key.{type Key}
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
-import gleam/option.{type Option, None, Some}
+import gleam/option.{type Option, Some}
 
 pub type Value =
   Dynamic
@@ -66,27 +66,41 @@ pub fn keys(table: SymbolTable) -> List(Key) {
   dict.keys(table.bindings)
 }
 
-/// `Some(value)` restores a binding's current value while keeping its
-/// operations; `None` removes the binding. Missing bindings are an error.
-pub fn restore(
+/// Replaces the value of an existing binding while keeping its operations.
+pub fn rebind_value(
   table: SymbolTable,
   key: Key,
-  previous: Option(Value),
+  value: Value,
 ) -> Result(SymbolTable, String) {
   case dict.get(table.bindings, key) {
     Error(_) -> Error("binding missing")
     Ok(binding) ->
-      case previous {
-        Some(value) ->
-          Ok(
-            SymbolTable(bindings: dict.insert(
-              table.bindings,
-              key,
-              Binding(..binding, value:),
-            )),
-          )
-        None -> Ok(unbind(table, key))
-      }
+      Ok(
+        SymbolTable(bindings: dict.insert(
+          table.bindings,
+          key,
+          Binding(..binding, value:),
+        )),
+      )
+  }
+}
+
+/// Replaces the operations of an existing binding while keeping its value.
+pub fn rebind_ops(
+  table: SymbolTable,
+  key: Key,
+  operations: Dict(String, OperationHandler),
+) -> Result(SymbolTable, String) {
+  case dict.get(table.bindings, key) {
+    Error(_) -> Error("binding missing")
+    Ok(binding) ->
+      Ok(
+        SymbolTable(bindings: dict.insert(
+          table.bindings,
+          key,
+          Binding(..binding, operations:),
+        )),
+      )
   }
 }
 

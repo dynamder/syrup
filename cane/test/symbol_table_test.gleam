@@ -122,7 +122,7 @@ pub fn unbind_and_keys_test() -> Nil {
   assert symbol_table.unbind(reduced, "missing") == reduced
 }
 
-pub fn restore_preserves_operations_or_removes_binding_test() -> Nil {
+pub fn rebind_value_preserves_operations_test() -> Nil {
   let assert Ok(table) =
     symbol_table.bind(
       symbol_table.empty(),
@@ -132,22 +132,59 @@ pub fn restore_preserves_operations_or_removes_binding_test() -> Nil {
     )
   let assert Ok(#(updated, _, _)) =
     symbol_table.call(table, "k", "set", dynamic.string("v1"))
-  let assert Ok(restored) =
-    symbol_table.restore(updated, "k", Some(dynamic.string("v0")))
-  let assert Ok(value) = symbol_table.value(restored, "k")
+  let assert Ok(rebound) =
+    symbol_table.rebind_value(updated, "k", dynamic.string("v0"))
+  let assert Ok(value) = symbol_table.value(rebound, "k")
   assert support.decode_string(value) == Ok("v0")
-  let assert Ok(#(after_restore, previous, outcome)) =
-    symbol_table.call(restored, "k", "set", dynamic.string("v2"))
+  let assert Ok(#(after_rebind, previous, outcome)) =
+    symbol_table.call(rebound, "k", "set", dynamic.string("v2"))
   let assert Some(previous_value) = previous
   assert support.decode_string(previous_value) == Ok("v0")
   assert support.decode_string(outcome) == Ok("set")
-  let assert Ok(new_value) = symbol_table.value(after_restore, "k")
+  let assert Ok(new_value) = symbol_table.value(after_rebind, "k")
   assert support.decode_string(new_value) == Ok("v2")
-  let assert Ok(removed) = symbol_table.restore(after_restore, "k", None)
+}
+
+pub fn rebind_ops_preserves_value_test() -> Nil {
+  let assert Ok(table) =
+    symbol_table.bind(
+      symbol_table.empty(),
+      "k",
+      dynamic.string("v0"),
+      operations(),
+    )
+  let assert Ok(replaced_ops) =
+    symbol_table.rebind_ops(
+      table,
+      "k",
+      dict.from_list([#("read", read_handler)]),
+    )
+  let assert Ok(value) = symbol_table.value(replaced_ops, "k")
+  assert support.decode_string(value) == Ok("v0")
+  assert symbol_table.call(replaced_ops, "k", "set", dynamic.string("v1"))
+    == Error("operation handler missing")
+  let assert Ok(#(after_read, previous, outcome)) =
+    symbol_table.call(replaced_ops, "k", "read", dynamic.nil())
+  let assert Some(previous_value) = previous
+  assert support.decode_string(previous_value) == Ok("v0")
+  assert support.decode_string(outcome) == Ok("v0")
+  let assert Ok(value_after) = symbol_table.value(after_read, "k")
+  assert support.decode_string(value_after) == Ok("v0")
+}
+
+pub fn rebind_missing_binding_and_unbind_are_explicit_test() -> Nil {
+  let empty = symbol_table.empty()
+  assert symbol_table.rebind_value(empty, "k", dynamic.string("v"))
+    == Error("binding missing")
+  assert symbol_table.rebind_ops(empty, "k", operations())
+    == Error("binding missing")
+  let assert Ok(table) =
+    symbol_table.bind(empty, "k", dynamic.string("v0"), operations())
+  let removed = symbol_table.unbind(table, "k")
   assert !symbol_table.has_key(removed, "k")
   assert symbol_table.value(removed, "k") == Error(Nil)
-  assert symbol_table.restore(removed, "k", Some(dynamic.string("v")))
+  assert symbol_table.rebind_value(removed, "k", dynamic.string("v"))
     == Error("binding missing")
-  assert symbol_table.restore(symbol_table.empty(), "k", None)
+  assert symbol_table.rebind_ops(removed, "k", operations())
     == Error("binding missing")
 }

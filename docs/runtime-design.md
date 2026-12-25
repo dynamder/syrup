@@ -75,10 +75,10 @@ pub opaque type ProviderIndex(provider) {
 模块职责与 stdlib 风格一致（每模块一个重要类型 + 其操作，独立重要类型才拆伴随模块）：
 
 - `cane/key`：符号身份与契约。`default_namespace()` 返回内置 `Default` 作用域；`named_namespace(name)` 去除首尾空白并拒绝空名以及保留名 `"default"`，返回 `Result`。`namespace_label(default_namespace())` 仅用于显示 `"default"`，不能作为作用域身份。`key_schema(namespace, name, ops)` 校验并返回 `Result`，拒绝空或全空白的 key；`scope_key_schema(key_schema, namespace)` 生成同 key/ops 的新作用域 schema。
-- `cane/symbol_table`：本地环境 `Key -> Binding(value, operations)`，提供真实环境操作：`empty`、`bind`（拒绝重复 key）、`unbind`、`get`、`value`、`has_key`、`keys`（任意顺序，调用方按需排序）、`restore`、`call`。
+- `cane/symbol_table`：本地环境 `Key -> Binding(value, operations)`，提供真实环境操作：`empty`、`bind`（拒绝重复 key）、`unbind`、`get`、`value`、`has_key`、`keys`（任意顺序，调用方按需排序）、`rebind_value`、`rebind_ops`、`call`。
 - `cane/provider_index`：按 `ScopedKey` 管理 claims、已发布 provider 索引和依赖解析的通用 `ProviderIndex(provider)`，提供 `new_providers`、`claims_available`、`claim`、`publish`、`withdraw_provider`、`resolve`、`provider_of`、`is_published`；同时定义 view 别名 `DependencyProviders(provider)`。provider 类型参数化以避免与 `effect` 循环依赖。它不存储 binding。
 
-`symbol_table.call(table, key, op, arg)` 在绑定上按 `op` 取 handler 并以 `handler(arg, Some(current_value))` 调用，成功时返回更新后的表、`Some(previous_value)` 与 outcome；缺失绑定、未知操作或 handler 返回 `Error` 都显式暴露为 `Error`。handler panic 不被捕获，仍会崩溃 provider actor，以保留 DOWN 语义。`restore(table, key, previous)` 在 `Some(v)` 时保留 operations 并恢复值，在 `None` 时移除绑定，绑定缺失则显式报错。
+`symbol_table.call(table, key, op, arg)` 在绑定上按 `op` 取 handler 并以 `handler(arg, Some(current_value))` 调用，成功时返回更新后的表、`Some(previous_value)` 与 outcome；缺失绑定、未知操作或 handler 返回 `Error` 都显式暴露为 `Error`。handler panic 不被捕获，仍会崩溃 provider actor，以保留 DOWN 语义。`rebind_value(table, key, value)` 只替换已有绑定的值并保留 operations；`rebind_ops(table, key, operations)` 只替换 operations 并保留值；两者在绑定缺失时显式报错。移除绑定由 `unbind(table, key)` 负责。
 
 ### 1.2 所有权与全局视图
 
@@ -138,7 +138,7 @@ fn lookup(env: &Environment, caller: ComponentId, key: Key) -> Option<&Value> {
 ### 1.3 Provide 与 Call
 
 - `Provide`：创建/发布自己的绑定。`key ∈ schema.provides`；用 `schema.operations[key]`（或空表）与值构造 `Binding(value, operations)`，通过 `symbol_table.bind` 写入自己的本地 `SymbolTable`，重复绑定显式报错；逆操作为 `RemoveOwnBinding`（`symbol_table.unbind`）；无 outcome。
-- `Call`：对已有 key 的 provider 调用操作。`symbol_table.call` 调用 binding 的 per-op handler，更新 `provider.table[key]` 的 value（保留 operations），返回之前值与 outcome；逆操作为 `RestoreProviderValue(provider, key, previous: Option<Value>)`，通过 `symbol_table.restore` 恢复旧值或移除绑定；undo 不产生 outcome。缺失 provider/binding/op 均显式报错。
+- `Call`：对已有 key 的 provider 调用操作。`symbol_table.call` 调用 binding 的 per-op handler，更新 `provider.table[key]` 的 value（保留 operations），返回之前值与 outcome；逆操作为 `RestoreProviderValue(provider, key, previous: Option<Value>)`：旧值为 `Some(v)` 时用 `symbol_table.rebind_value` 恢复，旧值为 `None` 时用 `symbol_table.unbind` 移除；undo 不产生 outcome。缺失 provider/binding/op 均显式报错。
 - `Call` 通常操作依赖 key，也可以操作自己已提供的 key。
 
 ### 1.4 何时才需要 key
@@ -357,7 +357,7 @@ BEAM 函数是一等值，可放消息/结构；但跨节点需模块已加载�
 按 Gleam stdlib 风格拆分：每个模块围绕一个重要类型及其操作，只有独立重要类型才使用伴随模块。
 
 - `key.gleam`：符号身份与契约 — `Key`、opaque `Namespace`、`ScopedKey`、`KeySchema` 以及校验/作用域辅助函数。
-- `symbol_table.gleam`：组件本地动态语言式环境 — `Value`（`Dynamic`）、`OperationHandler`、`Binding(value, operations)`、opaque `SymbolTable` 及环境操作 `empty/bind/unbind/get/value/has_key/keys/restore/call`。
+- `symbol_table.gleam`：组件本地动态语言式环境 — `Value`（`Dynamic`）、`OperationHandler`、`Binding(value, operations)`、opaque `SymbolTable` 及环境操作 `empty/bind/unbind/get/value/has_key/keys/rebind_value/rebind_ops/call`。
 - `provider_index.gleam`：分布式路由与 claims 索引 — opaque `ProviderIndex(provider)`、view 别名 `DependencyProviders(provider)`、`new_providers/claims_available/claim/publish/withdraw_provider/resolve/provider_of/is_published`。
 - `component_id.gleam`：不透明组件身份与运行时拥有的 id 分配 — opaque `ComponentId`、opaque `Generator`、`new_generator/allocate/compare/format`；只能通过生成器分配，无 `Int` 互转，`format` 仅用于显示/fingerprint，`compare` 用于确定性排序。
 - `effect.gleam`：effect 协议与 schema 构建 — `Effect/EffectOp（Provide/Call/Instantiate/RunCustom/Done/Abort）/EffectFeedback/Undo`、`ComponentSchema`、`SchemaBuilder`、`advance/provide/decode_outcome/register_undo`。
