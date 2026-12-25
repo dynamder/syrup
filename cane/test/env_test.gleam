@@ -68,7 +68,7 @@ pub fn dependency_provider_change_stops_loading_and_active_test() -> Nil {
   let active_handle = process.new_ref()
   let replacement_handle = process.new_ref()
   let #(env1, provider) =
-    env.add_component(
+    support.add_component(
       env0,
       None,
       support.provides_schema("provider", [], [#("k", dynamic.string("v"))]),
@@ -78,7 +78,7 @@ pub fn dependency_provider_change_stops_loading_and_active_test() -> Nil {
   let env3 = env.activate(env2, provider, ["k"])
 
   let #(env4, loading_dep) =
-    env.add_component(
+    support.add_component(
       env3,
       None,
       support.schema_done("loading", ["k"], []),
@@ -88,7 +88,7 @@ pub fn dependency_provider_change_stops_loading_and_active_test() -> Nil {
   let env6 = env.loading_ack(env5, loading_dep)
 
   let #(env7, active_dep) =
-    env.add_component(
+    support.add_component(
       env6,
       None,
       support.schema_done("active", ["k"], []),
@@ -99,7 +99,7 @@ pub fn dependency_provider_change_stops_loading_and_active_test() -> Nil {
 
   let env10 = env.enter_unloading(env9, provider, False)
   let #(env11, replacement) =
-    env.add_component(
+    support.add_component(
       env10,
       None,
       support.provides_schema("replacement", [], [#("k", dynamic.string("v2"))]),
@@ -126,7 +126,7 @@ pub fn published_provider_tracks_active_provider_test() -> Nil {
   let provider_handle = process.new_ref()
   let replacement_handle = process.new_ref()
   let #(env1, provider) =
-    env.add_component(
+    support.add_component(
       env0,
       None,
       support.provides_schema("provider", [], [#("k", dynamic.string("v"))]),
@@ -140,7 +140,7 @@ pub fn published_provider_tracks_active_provider_test() -> Nil {
   assert !env.is_published_provider_in(env4, default_namespace(), "k", provider)
 
   let #(env5, replacement) =
-    env.add_component(
+    support.add_component(
       env4,
       None,
       support.provides_schema("replacement", [], [#("k", dynamic.string("v2"))]),
@@ -178,7 +178,7 @@ pub fn retired_active_provider_is_not_published_test() -> Result(
   let env0 = env.new()
   let provider_handle = process.new_ref()
   let #(env1, provider) =
-    env.add_component(
+    support.add_component(
       env0,
       None,
       support.provides_schema("provider", [], [#("k", dynamic.string("v"))]),
@@ -192,7 +192,7 @@ pub fn retired_active_provider_is_not_published_test() -> Result(
 
   let dependent_handle = process.new_ref()
   let #(env5, dependent) =
-    env.add_component(
+    support.add_component(
       env4,
       None,
       support.schema_done("dependent", ["k"], []),
@@ -208,7 +208,12 @@ pub fn instantiate_parent_requires_serving_state_test() -> Nil {
     env.validate_instantiate_parent(env0, missing_parent)
   assert rejected == missing_parent
   let #(env1, id) =
-    env.add_component(env0, None, support.schema_done("parent", [], []), handle)
+    support.add_component(
+      env0,
+      None,
+      support.schema_done("parent", [], []),
+      handle,
+    )
   let assert Error(protocol.InstantiateFailed(rejected_parent, None, _)) =
     env.validate_instantiate_parent(env1, id)
   assert rejected_parent == id
@@ -235,28 +240,28 @@ pub fn became_inactive_retires_remaining_descendants_test() -> Nil {
   let grand_handle = process.new_ref()
   let unrelated_handle = process.new_ref()
   let #(env1, parent) =
-    env.add_component(
+    support.add_component(
       env0,
       None,
       support.schema_done("parent", [], []),
       parent_handle,
     )
   let #(env2, child) =
-    env.add_component(
+    support.add_component(
       env1,
       Some(parent),
       support.provides_schema("child", [], [#("c", dynamic.string("c"))]),
       child_handle,
     )
   let #(env3, grand) =
-    env.add_component(
+    support.add_component(
       env2,
       Some(child),
       support.provides_schema("grand", [], [#("g", dynamic.string("g"))]),
       grand_handle,
     )
   let #(env4, unrelated) =
-    env.add_component(
+    support.add_component(
       env3,
       None,
       support.provides_schema("unrelated", [], [#("u", dynamic.string("u"))]),

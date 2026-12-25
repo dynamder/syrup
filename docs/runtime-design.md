@@ -74,11 +74,11 @@ pub opaque type ProviderIndex(provider) {
 
 模块职责与 stdlib 风格一致（每模块一个重要类型 + 其操作，独立重要类型才拆伴随模块）：
 
-- `cane/key`：符号身份与契约。`default_namespace()` 返回内置 `Default` 作用域；`named_namespace(name)` 去除首尾空白并拒绝空名以及保留名 `"default"`，返回 `Result`。`namespace_label(default_namespace())` 仅用于显示 `"default"`，不能作为作用域身份。`key_schema(namespace, name, ops)` 校验并返回 `Result`，拒绝空或全空白的 key；`scope_key_schema(key_schema, namespace)` 生成同 key/ops 的新作用域 schema。
-- `cane/symbol_table`：本地环境 `Key -> Binding(value, operations)`，提供真实环境操作：`empty`、`bind`（拒绝重复 key）、`unbind`、`get`、`value`、`has_key`、`keys`（任意顺序，调用方按需排序）、`rebind_value`、`rebind_ops`、`call`。
-- `cane/provider_index`：按 `ScopedKey` 管理 claims、已发布 provider 索引和依赖解析的通用 `ProviderIndex(provider)`，提供 `new_providers`、`claims_available`、`claim`、`publish`、`withdraw_provider`、`resolve`、`provider_of`、`is_published`；同时定义依赖 provider 映射别名 `DependencyProviders(provider)`（`Dict(Key, provider)`，将组件声明的依赖 key 映射到 provider 组件 id）。provider 类型参数化以避免与 `effect` 循环依赖。它不存储 binding。
+- `cane/key`：符号身份与契约。`default_namespace()` 返回内置 `Default` 作用域；`named_namespace(name)` 去除首尾空白并拒绝空名以及保留名 `"default"`，返回 `Result`。`namespace_label(default_namespace())` 仅用于显示 `"default"`，不能作为作用域身份。`key_schema(namespace, name, ops)` 校验并返回 `Result`，拒绝空或全空白的 key。
+- `cane/symbol_table`：本地环境 `Key -> Binding(value, operations)`，提供真实环境操作：`empty`、`bind`（拒绝重复 key）、`unbind`、`get`、`value`、`has_key`、`keys`（任意顺序，调用方按需排序）、`rebind_value`、`call`。
+- `cane/provider_index`：按 `ScopedKey` 管理 claims、已发布 provider 索引和依赖解析的通用 `ProviderIndex(provider)`，提供 `new_providers`、`claim`、`publish`、`withdraw_provider`、`resolve`、`is_published`；同时定义依赖 provider 映射别名 `DependencyProviders(provider)`（`Dict(Key, provider)`，将组件声明的依赖 key 映射到 provider 组件 id）。provider 类型参数化以避免与 `effect` 循环依赖。它不存储 binding。
 
-`symbol_table.call(table, key, op, arg)` 在绑定上按 `op` 取 handler 并以 `handler(arg, Some(current_value))` 调用，成功时返回更新后的表、`Some(previous_value)` 与 outcome；缺失绑定、未知操作或 handler 返回 `Error` 都显式暴露为 `Error`。handler panic 不被捕获，仍会崩溃 provider actor，以保留 DOWN 语义。`rebind_value(table, key, value)` 只替换已有绑定的值并保留 operations；`rebind_ops(table, key, operations)` 只替换 operations 并保留值；两者在绑定缺失时显式报错。移除绑定由 `unbind(table, key)` 负责。
+`symbol_table.call(table, key, op, arg)` 在绑定上按 `op` 取 handler 并以 `handler(arg, Some(current_value))` 调用，成功时返回更新后的表、`Some(previous_value)` 与 outcome；缺失绑定、未知操作或 handler 返回 `Error` 都显式暴露为 `Error`。handler panic 不被捕获，仍会崩溃 provider actor，以保留 DOWN 语义。`rebind_value(table, key, value)` 只替换已有绑定的值并保留 operations，绑定缺失时显式报错。移除绑定由 `unbind(table, key)` 负责。
 
 ### 1.2 所有权与全局视图
 
@@ -116,7 +116,7 @@ struct ComponentSchema {
 }
 ```
 
-- `ComponentId` 为 opaque 类型，只能由运行时拥有的 opaque `Generator` 分配（`Env` 内部持有，`core` 通过 `env.allocate_id` + `env.insert_component` 使用，`env.add_component` 组合两步）；不提供任何 `Int` <-> `ComponentId` 构造或转换。相等性用 `==`，需要确定性排序时用 `component_id.compare`；`component_id.format` 仅用于显示或日志，不能反解析回 id。测试中的独立 actor 通过 `component_id.new_generator()` + `component_id.allocate` 走同一分配能力，不注入任意 id。
+- `ComponentId` 为 opaque 类型，只能由运行时拥有的 opaque `Generator` 分配（`Env` 内部持有，`core` 通过 `env.allocate_id` + `env.insert_component` 使用）；不提供任何 `Int` <-> `ComponentId` 构造或转换。相等性用 `==`，需要确定性排序时用 `component_id.compare`；`component_id.format` 仅用于显示或日志，不能反解析回 id。测试中的独立 actor 通过 `component_id.new_generator()` + `component_id.allocate` 走同一分配能力，不注入任意 id。
 - `ComponentSchema` 由 `SchemaBuilder` 构建：`eff.schema(name, effect)` 默认 `default_namespace()`、空 deps/provides/operations，再依次 pipe `eff.in_namespace`、`eff.requires`、`eff.provides`、`eff.operation`，最后 `eff.build`；`effect` 为 `fn() -> Effect`，`operations` 为 `Dict(Key, Dict(String, OperationHandler))`。
 - Environment 拥有所有 Component，只保留 registry、生命周期、调度、运行时拥有的 id 分配器与 `providers: ProviderIndex<ComponentId>`；不存储 binding 值或操作函数。
 - Component 拥有自己的本地 `SymbolTable`（`table`）、`state`、`undo`、`committed_dependency_providers`。
@@ -126,8 +126,9 @@ struct ComponentSchema {
 ```rust
 fn lookup(env: &Environment, caller: ComponentId, key: Key) -> Option<&Value> {
     let namespace = env.components.get(&caller)?.schema.namespace;
-    let provider = provider_of(&env.providers, namespace, key)?;
-    env.components.get(&provider)?.table.value(key).ok()
+    let providers = resolve(&env.providers, namespace, vec![key]).ok()?;
+    let provider = providers.get(&key)?;
+    env.components.get(provider)?.table.value(key).ok()
 }
 ```
 
@@ -357,11 +358,12 @@ BEAM 函数是一等值，可放消息/结构；但跨节点需模块已加载�
 按 Gleam stdlib 风格拆分：每个模块围绕一个重要类型及其操作，只有独立重要类型才使用伴随模块。
 
 - `key.gleam`：符号身份与契约 — `Key`、opaque `Namespace`、`ScopedKey`、`KeySchema` 以及校验/作用域辅助函数。
-- `symbol_table.gleam`：组件本地动态语言式环境 — `Value`（`Dynamic`）、`OperationHandler`、`Binding(value, operations)`、opaque `SymbolTable` 及环境操作 `empty/bind/unbind/get/value/has_key/keys/rebind_value/rebind_ops/call`。
-- `provider_index.gleam`：分布式路由与 claims 索引 — opaque `ProviderIndex(provider)`、依赖 provider 映射别名 `DependencyProviders(provider)`、`new_providers/claims_available/claim/publish/withdraw_provider/resolve/provider_of/is_published`。
+- `symbol_table.gleam`：组件本地动态语言式环境 — `Value`（`Dynamic`）、`OperationHandler`、`Binding(value, operations)`、opaque `SymbolTable` 及环境操作 `empty/bind/unbind/get/value/has_key/keys/rebind_value/call`。
+- `provider_index.gleam`：分布式路由与 claims 索引 — opaque `ProviderIndex(provider)`、依赖 provider 映射别名 `DependencyProviders(provider)`、`new_providers/claim/publish/withdraw_provider/resolve/is_published`。
 - `component_id.gleam`：不透明组件身份与运行时拥有的 id 分配 — opaque `ComponentId`、opaque `Generator`、`new_generator/allocate/compare/format`；只能通过生成器分配，无 `Int` 互转，`format` 仅用于显示，`compare` 用于确定性排序。
 - `effect.gleam`：effect 协议与 schema 构建 — `Effect/EffectOp（Provide/Call/Instantiate/RunCustom/Done/Abort）/EffectFeedback/Undo`、`ComponentSchema`、`SchemaBuilder`、`advance/provide/decode_outcome/register_undo`。
 - `env.gleam`：Environment — `EnvState`、组件 registry、生命周期与调度、运行时拥有的 id 分配、`ProviderIndex`。
 - `component.gleam`：组件 actor — 生命周期阶段、effect 迭代、本地 `SymbolTable`、undo 栈、committed dependency providers。
 - `core.gleam`：core orchestrator actor；`protocol.gleam`：actor 消息协议与跨层错误/结果；`supervisor.gleam`：固定运行时监督；`demo.gleam`：可运行演示。
 - `runtime/`：OTP actor 边界、opaque `process` 门面与 Erlang FFI（`runtime/ffi.gleam` 仅由 `runtime/process.gleam` 引用）。
+- `cane.gleam`：包入口，`start` / `start_supervised` 委托给 `core.start` 与 `supervisor.start`。

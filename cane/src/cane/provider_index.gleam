@@ -42,18 +42,6 @@ fn first_conflict(
   }
 }
 
-pub fn claims_available(
-  index: ProviderIndex(provider),
-  provider: provider,
-  namespace: key.Namespace,
-  keys: List(key.Key),
-) -> Bool {
-  case first_conflict(index, provider, namespace, keys) {
-    Ok(_) -> True
-    Error(_) -> False
-  }
-}
-
 /// Claims all `keys` for `provider`; returns the first conflicting key.
 pub fn claim(
   index: ProviderIndex(provider),
@@ -141,14 +129,6 @@ pub fn resolve(
       }
     },
   )
-}
-
-pub fn provider_of(
-  index: ProviderIndex(provider),
-  namespace: key.Namespace,
-  key: key.Key,
-) -> Result(provider, Nil) {
-  dict.get(index.published, key.ScopedKey(namespace: namespace, key: key))
 }
 
 pub fn is_published(

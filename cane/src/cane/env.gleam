@@ -152,17 +152,6 @@ pub fn validate_instantiate_parent(
   }
 }
 
-/// Allocates an id and inserts a component entry for an existing handle.
-pub fn add_component(
-  env: Env,
-  parent: Option(ComponentId),
-  schema: ComponentSchema,
-  handle: component.ComponentHandle,
-) -> #(Env, ComponentId) {
-  let #(env, id) = allocate_id(env)
-  #(insert_component(env, id, parent, schema, handle), id)
-}
-
 pub fn mark_retired(env: Env, id: ComponentId) -> Result(Env, EnvError) {
   case dict.has_key(env.entries, id) {
     True -> Ok(retire_subtree(env, id))

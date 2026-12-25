@@ -207,8 +207,8 @@ pub fn namespace_env_partition_test() -> Nil {
     |> eff.in_namespace(tenant_b)
     |> eff.provides(["k"])
     |> eff.build()
-  let #(env1, id_a) = env.add_component(env0, None, schema_a, handle_a)
-  let #(env2, id_b) = env.add_component(env1, None, schema_b, handle_b)
+  let #(env1, id_a) = support.add_component(env0, None, schema_a, handle_a)
+  let #(env2, id_b) = support.add_component(env1, None, schema_b, handle_b)
   let #(env3, actions) = env.plan(env2)
   let starts =
     list.filter(actions, fn(action: env.Action) -> Bool {
@@ -227,7 +227,8 @@ pub fn namespace_env_partition_test() -> Nil {
   assert !env.is_published_provider_in(env5, default_namespace(), "k", id_a)
   let dep_handle = process.new_ref()
   let dep_schema = dependent_schema(tenant_b, ["k"])
-  let #(env6, dep_id) = env.add_component(env5, None, dep_schema, dep_handle)
+  let #(env6, dep_id) =
+    support.add_component(env5, None, dep_schema, dep_handle)
   let assert Ok(dependency_providers) =
     env.current_dependency_providers(env6, dep_id)
   assert dependency_providers == dict.from_list([#("k", id_b)])

@@ -1,13 +1,14 @@
 import cane/component
 import cane/component_id
 import cane/effect as eff
+import cane/env
 import cane/key.{type Key}
 import cane/protocol
 import cane/runtime/process
 import gleam/dynamic.{type Dynamic, nil}
 import gleam/dynamic/decode
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{type Option, None}
 
 pub fn start_component(
   id: component_id.ComponentId,
@@ -22,6 +23,16 @@ pub fn start_component(
       parent: None,
     ))
   started.data
+}
+
+pub fn add_component(
+  environment: env.Env,
+  parent: Option(component_id.ComponentId),
+  schema: eff.ComponentSchema,
+  handle: component.ComponentHandle,
+) -> #(env.Env, component_id.ComponentId) {
+  let #(with_id, id) = env.allocate_id(environment)
+  #(env.insert_component(with_id, id, parent, schema, handle), id)
 }
 
 pub fn done() -> eff.Effect {

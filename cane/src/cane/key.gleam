@@ -50,11 +50,3 @@ pub fn key_schema(
     key -> Ok(KeySchema(namespace:, name: key, ops:))
   }
 }
-
-/// Returns `key_schema` scoped in `namespace` with the same key and ops.
-pub fn scope_key_schema(
-  key_schema: KeySchema,
-  namespace: Namespace,
-) -> KeySchema {
-  KeySchema(..key_schema, namespace:)
-}

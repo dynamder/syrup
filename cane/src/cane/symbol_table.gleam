@@ -85,25 +85,6 @@ pub fn rebind_value(
   }
 }
 
-/// Replaces the operations of an existing binding while keeping its value.
-pub fn rebind_ops(
-  table: SymbolTable,
-  key: Key,
-  operations: Dict(String, OperationHandler),
-) -> Result(SymbolTable, String) {
-  case dict.get(table.bindings, key) {
-    Error(_) -> Error("binding missing")
-    Ok(binding) ->
-      Ok(
-        SymbolTable(bindings: dict.insert(
-          table.bindings,
-          key,
-          Binding(..binding, operations:),
-        )),
-      )
-  }
-}
-
 /// Invokes the binding's `op` handler with `arg` and its current value.
 /// Returns the updated table, the previous value, and the outcome.
 pub fn call(
