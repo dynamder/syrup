@@ -2,7 +2,7 @@ import cane/core
 import cane/effect as eff
 import cane/env
 import cane/key
-import cane/runtime/ffi
+import cane/runtime/process
 import cane/step_result as sr
 import cane/types
 import gleam/dict
@@ -62,17 +62,12 @@ fn lookup_text(
   text
 }
 
-fn read_handler(report: ffi.Subject(String), tag: String) {
-  fn(_key, op, _arg, current) {
-    case op {
-      "get" -> {
-        ffi.send(report, tag)
-        case current {
-          Some(value) -> Ok(#(value, value))
-          None -> Error("binding missing")
-        }
-      }
-      _ -> Error("unknown op")
+fn read_handler(report: process.ActorRef(String), tag: String) {
+  fn(_arg, current) {
+    process.send(report, tag)
+    case current {
+      Some(value) -> Ok(#(value, value))
+      None -> Error("binding missing")
     }
   }
 }
@@ -80,14 +75,18 @@ fn read_handler(report: ffi.Subject(String), tag: String) {
 fn service_schema(
   contract: key.KeyContract(String),
   value: String,
-  report: ffi.Subject(String),
+  report: process.ActorRef(String),
 ) -> eff.ComponentSchema {
   key.schema(contract, "service-" <> value, [], fn() {
     eff.Effect(fn(_) {
       #(eff.Next(key.provide(contract, value)), support.done())
     })
   })
-  |> eff.with_operation(read_handler(report, value))
+  |> eff.with_operation(
+    key.key_of(contract),
+    "get",
+    read_handler(report, value),
+  )
 }
 
 fn observer_schema(
@@ -172,8 +171,8 @@ pub fn contract_schema_scopes_namespace_and_provides_test() {
 
 pub fn namespace_env_partition_test() {
   let env0 = env.new()
-  let handle_a = ffi.new_subject()
-  let handle_b = ffi.new_subject()
+  let handle_a = process.new_ref()
+  let handle_b = process.new_ref()
   let schema_a = eff.schema_in("tenant-a", "a", [], ["k"], support.done)
   let schema_b = eff.schema_in("tenant-b", "b", [], ["k"], support.done)
   let #(env1, id_a) = env.add_component(env0, None, schema_a, handle_a)
@@ -194,7 +193,7 @@ pub fn namespace_env_partition_test() {
   assert !env.is_published_provider_in(env5, "tenant-b", "k", id_a)
   assert !env.is_published_provider_in(env5, "tenant-a", "k", id_b)
   assert !env.is_published_provider_in(env5, types.default_namespace, "k", id_a)
-  let dep_handle = ffi.new_subject()
+  let dep_handle = process.new_ref()
   let dep_schema = dependent_schema("tenant-b", ["k"])
   let #(env6, dep_id) = env.add_component(env5, None, dep_schema, dep_handle)
   let assert Ok(view) = env.target_view(env6, dep_id)
@@ -248,7 +247,7 @@ pub fn namespace_isolation_core_test() {
 
 pub fn replace_reactivates_dependent_with_new_value_test() {
   let assert Ok(runtime) = core.start()
-  let reads = ffi.new_subject()
+  let reads = process.new_ref()
   let backend = key.default_contract("backend", ["get"], string_decoder)
   let observed = key.default_contract("backend_seen", [], string_decoder)
   let assert Ok(provider_out) =
@@ -259,7 +258,7 @@ pub fn replace_reactivates_dependent_with_new_value_test() {
     core.insert(runtime, None, observer_schema(backend, observed))
   assert observer_out.errors == []
   let observer_id = observer_out.value
-  assert ffi.receive(reads, 1000) == Ok("v1")
+  assert process.receive(reads, 1000) == Ok("v1")
   assert lookup_text(runtime, observer_id, "backend_seen", observed) == "v1"
 
   let assert Ok(replaced) =
@@ -267,7 +266,7 @@ pub fn replace_reactivates_dependent_with_new_value_test() {
   assert replaced.errors == []
   let new_id = replaced.value
   assert new_id != old_id
-  assert ffi.receive(reads, 1000) == Ok("v2")
+  assert process.receive(reads, 1000) == Ok("v2")
   assert lookup_text(runtime, observer_id, "backend_seen", observed) == "v2"
   let assert Error(types.CoreEnvError(types.UnknownComponent(removed))) =
     core.lookup(runtime, old_id, "backend")

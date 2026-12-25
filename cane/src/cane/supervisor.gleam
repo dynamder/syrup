@@ -2,13 +2,13 @@
 
 import cane/core
 import cane/protocol
-import cane/runtime/ffi
+import cane/runtime/process
 import gleam/otp/actor
 import gleam/otp/static_supervisor
 import gleam/otp/supervision
 
 pub type Supervised {
-  Supervised(core: core.CoreHandle, pid: ffi.Pid)
+  Supervised(core: core.CoreHandle, pid: process.Pid)
 }
 
 pub type SupervisorError {
@@ -17,7 +17,7 @@ pub type SupervisorError {
 }
 
 pub fn start() -> Result(Supervised, SupervisorError) {
-  let ready = ffi.new_subject()
+  let ready = process.new_ref()
   let child = supervision.worker(fn() { core.start_supervised_child(ready) })
   let builder =
     static_supervisor.new(static_supervisor.OneForOne)
@@ -25,14 +25,14 @@ pub fn start() -> Result(Supervised, SupervisorError) {
   case static_supervisor.start(builder) {
     Error(e) -> Error(SupervisorStartFailed(e))
     Ok(started) ->
-      case ffi.receive(ready, 5000) {
+      case process.receive(ready, 5000) {
         Ok(core_handle) ->
-          Ok(Supervised(core: core_handle, pid: ffi.coerce_pid(started.pid)))
+          Ok(Supervised(core: core_handle, pid: process.coerce_pid(started.pid)))
         Error(_) -> Error(CoreHandleTimeout)
       }
   }
 }
 
 pub fn stop(s: Supervised) -> Nil {
-  ffi.stop_supervisor(s.pid, protocol.call_timeout_ms)
+  process.stop_supervisor(s.pid, protocol.call_timeout_ms)
 }

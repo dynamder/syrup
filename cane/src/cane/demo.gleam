@@ -3,7 +3,7 @@
 import cane/core
 import cane/effect as eff
 import cane/key
-import cane/runtime/ffi
+import cane/runtime/process
 import cane/step_result as sr
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -47,17 +47,12 @@ fn value_provider(
   )
 }
 
-fn read_handler(report: ffi.Subject(String), tag: String) {
-  fn(_key, op, _arg, current) {
-    case op {
-      "get" -> {
-        ffi.send(report, tag)
-        case current {
-          Some(value) -> Ok(#(value, value))
-          None -> Error("binding missing")
-        }
-      }
-      _ -> Error("unknown op")
+fn read_handler(report: process.ActorRef(String), tag: String) {
+  fn(_arg, current) {
+    process.send(report, tag)
+    case current {
+      Some(value) -> Ok(#(value, value))
+      None -> Error("binding missing")
     }
   }
 }
@@ -65,12 +60,16 @@ fn read_handler(report: ffi.Subject(String), tag: String) {
 fn read_provider(
   contract: key.KeyContract(String),
   value: String,
-  report: ffi.Subject(String),
+  report: process.ActorRef(String),
 ) -> eff.ComponentSchema {
   key.schema(contract, "service-" <> value, [], fn() {
     provide_effect(contract, value)
   })
-  |> eff.with_operation(read_handler(report, value))
+  |> eff.with_operation(
+    key.key_of(contract),
+    "get",
+    read_handler(report, value),
+  )
 }
 
 fn observer(
@@ -125,13 +124,13 @@ fn lookup_value(
 }
 
 pub fn main() -> Nil {
-  ffi.println("=== cane runtime demo ===")
+  process.println("=== cane runtime demo ===")
   let assert Ok(runtime) = core.start()
 
   let greeting = key.default_contract("greeting", ["get"], decode_string)
   let greeting_observed =
     key.default_contract("greeting_observed", [], decode_string)
-  let _ = insert(runtime, read_provider(greeting, "hello", ffi.new_subject()))
+  let _ = insert(runtime, read_provider(greeting, "hello", process.new_ref()))
   let observer_id = insert(runtime, observer(greeting, greeting_observed))
   let observed =
     lookup_value(
@@ -140,7 +139,7 @@ pub fn main() -> Nil {
       observer_id,
       key.key_of(greeting_observed),
     )
-  ffi.println(
+  process.println(
     "[typed contract] namespace="
     <> key.namespace_of(greeting)
     <> " key="
@@ -152,10 +151,10 @@ pub fn main() -> Nil {
     Error(_) -> False
     Ok(_) -> True
   }
-  ffi.println(
+  process.println(
     "[typed contract] custom-outcome-decoded=" <> bool_text(custom_decoded),
   )
-  ffi.println("[provider+operate] observer=" <> observed)
+  process.println("[provider+operate] observer=" <> observed)
 
   let child_contract =
     key.contract("child-space", "child_value", [], decode_string)
@@ -169,7 +168,7 @@ pub fn main() -> Nil {
   let child_id = lookup_value(child_id_contract, runtime, parent_id, "child_id")
   let child_value =
     lookup_value(child_contract, runtime, child_id, key.key_of(child_contract))
-  ffi.println("[dynamic child] value=" <> child_value)
+  process.println("[dynamic child] value=" <> child_value)
 
   let contract_a = key.contract("tenant-a", "db", [], decode_string)
   let contract_b = key.contract("tenant-b", "db", [], decode_string)
@@ -181,11 +180,11 @@ pub fn main() -> Nil {
     insert(runtime, eff.schema_in("tenant-b", "dep-b", ["db"], [], done))
   let seen_a = lookup_value(contract_a, runtime, dep_a, "db")
   let seen_b = lookup_value(contract_b, runtime, dep_b, "db")
-  ffi.println(
+  process.println(
     "[namespace isolation] tenant-a=" <> seen_a <> " tenant-b=" <> seen_b,
   )
 
-  let reads = ffi.new_subject()
+  let reads = process.new_ref()
   let backend = key.default_contract("backend", ["get"], decode_string)
   let backend_seen = key.default_contract("backend_seen", [], decode_string)
   let old_id = insert(runtime, read_provider(backend, "v1", reads))
@@ -197,7 +196,7 @@ pub fn main() -> Nil {
       backend_observer,
       key.key_of(backend_seen),
     )
-  assert ffi.receive(reads, 1000) == Ok("v1")
+  assert process.receive(reads, 1000) == Ok("v1")
   let assert Ok(replaced) =
     core.replace(runtime, old_id, read_provider(backend, "v2", reads))
   assert replaced.errors == []
@@ -208,12 +207,12 @@ pub fn main() -> Nil {
       backend_observer,
       key.key_of(backend_seen),
     )
-  assert ffi.receive(reads, 1000) == Ok("v2")
+  assert process.receive(reads, 1000) == Ok("v2")
   let old_removed = case core.lookup(runtime, old_id, "backend") {
     Error(_) -> True
     Ok(_) -> False
   }
-  ffi.println(
+  process.println(
     "[replacement] before="
     <> before
     <> " after="
@@ -222,6 +221,6 @@ pub fn main() -> Nil {
     <> bool_text(old_removed),
   )
 
-  ffi.println("=== demo complete ===")
+  process.println("=== demo complete ===")
   Nil
 }

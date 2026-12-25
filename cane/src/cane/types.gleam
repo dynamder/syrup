@@ -37,7 +37,7 @@ pub type EnvState {
 }
 
 pub type OperationHandler =
-  fn(Key, String, Dynamic, Option(Value)) -> Result(#(Value, Dynamic), String)
+  fn(Dynamic, Option(Value)) -> Result(#(Value, Dynamic), String)
 
 pub type EnvError {
   UnknownComponent(component: ComponentId)

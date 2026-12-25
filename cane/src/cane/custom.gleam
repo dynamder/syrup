@@ -1,8 +1,8 @@
 //// Runtime service for compensating actions registered by Custom closures.
 
-import cane/runtime/ffi
+import cane/runtime/process
 
 /// Registers a compensating action inside a Custom closure's worker process.
 pub fn register_undo(run: fn() -> Nil) -> Nil {
-  ffi.register_undo(run)
+  process.register_undo(run)
 }

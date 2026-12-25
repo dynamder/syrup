@@ -2,7 +2,7 @@
 //// into one generic handle for encoding provides and decoding outcomes.
 
 import cane/effect as eff
-import cane/runtime/ffi
+import cane/runtime/process
 import cane/step_result as sr
 import cane/types.{
   type Key, type KeySchema, type Namespace, type Value, KeySchema,
@@ -67,7 +67,7 @@ pub fn schema(
 /// component schema's namespace, not the contract's; build typed providers
 /// with `schema` (or align `schema_in` with the contract namespace).
 pub fn provide(contract: KeyContract(a), value: a) -> eff.Step {
-  eff.Provide(contract.key, ffi.to_dynamic(value))
+  eff.Provide(contract.key, process.to_dynamic(value))
 }
 
 pub fn decode(contract: KeyContract(a), value: Value) -> Result(a, String) {

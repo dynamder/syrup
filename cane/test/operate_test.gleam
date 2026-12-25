@@ -1,6 +1,6 @@
 import cane/core
 import cane/effect as eff
-import cane/runtime/ffi
+import cane/runtime/process
 import cane/step_result as sr
 import cane/supervisor
 import cane/types
@@ -9,31 +9,42 @@ import gleam/list
 import gleam/option.{None, Some}
 import support
 
-fn handler(_key, op, arg, current) {
-  case op {
-    "set" ->
-      case support.decode_string(arg) {
-        Ok(text) -> Ok(#(dynamic.string(text), dynamic.string("set")))
-        Error(_) -> Error("bad arg")
-      }
-    "same" -> {
-      let value = case current {
-        Some(current_value) -> current_value
-        None -> dynamic.string("")
-      }
-      Ok(#(value, dynamic.string("logical-error")))
-    }
-    "fail" -> Error("rejected")
-    "panic" -> panic as "provider-boom"
-    _ -> Error("unknown op")
+fn set_handler(arg, _current) {
+  case support.decode_string(arg) {
+    Ok(text) -> Ok(#(dynamic.string(text), dynamic.string("set")))
+    Error(_) -> Error("bad arg")
   }
+}
+
+fn same_handler(_arg, current) {
+  let value = case current {
+    Some(current_value) -> current_value
+    None -> dynamic.string("")
+  }
+  Ok(#(value, dynamic.string("logical-error")))
+}
+
+fn fail_handler(_arg, _current) {
+  Error("rejected")
+}
+
+fn panic_handler(_arg, _current) {
+  panic as "provider-boom"
+}
+
+fn with_db_operations(schema: eff.ComponentSchema, key: String) {
+  schema
+  |> eff.with_operation(key, "set", set_handler)
+  |> eff.with_operation(key, "same", same_handler)
+  |> eff.with_operation(key, "fail", fail_handler)
+  |> eff.with_operation(key, "panic", panic_handler)
 }
 
 fn provider_schema(key: String, initial: String) {
   eff.schema("db", [], [key], fn() {
     support.provide_effect([#(key, dynamic.string(initial))])
   })
-  |> eff.with_operation(handler)
+  |> with_db_operations(key)
 }
 
 fn operate_once(key: String, op: String, arg: Dynamic) -> eff.Effect {
@@ -124,7 +135,7 @@ pub fn own_key_operate_updates_local_table_test() {
         dynamic.string("v1"),
       )
     })
-    |> eff.with_operation(handler)
+    |> with_db_operations("k")
   let assert Ok(out) = core.insert(core_handle, None, schema)
   assert out.errors == []
   let id = out.value
@@ -358,25 +369,20 @@ pub fn graceful_retire_reports_no_crash_test() {
 
 pub fn operate_timeout_kills_provider_and_discards_late_write_test() {
   let assert Ok(core_handle) = core.start()
-  let started = ffi.new_subject()
-  let late = ffi.new_subject()
-  let blocking = fn(_key, op, _arg, _current) {
-    case op {
-      "block" -> {
-        let gate = ffi.new_subject()
-        ffi.send(started, gate)
-        let _ = ffi.receive(gate, 5000)
-        ffi.send(late, "late-write")
-        Ok(#(dynamic.string("v1"), dynamic.string("late-outcome")))
-      }
-      _ -> Error("unknown op")
-    }
+  let started = process.new_ref()
+  let late = process.new_ref()
+  let blocking = fn(_arg, _current) {
+    let gate = process.new_ref()
+    process.send(started, gate)
+    let _ = process.receive(gate, 5000)
+    process.send(late, "late-write")
+    Ok(#(dynamic.string("v1"), dynamic.string("late-outcome")))
   }
   let provider =
     eff.schema("db", [], ["db"], fn() {
       support.provide_effect([#("db", dynamic.string("v0"))])
     })
-    |> eff.with_operation(blocking)
+    |> eff.with_operation("db", "block", blocking)
   let assert Ok(provider_out) = core.insert(core_handle, None, provider)
   assert provider_out.errors == []
   let provider_id = provider_out.value
@@ -415,9 +421,9 @@ pub fn operate_timeout_kills_provider_and_discards_late_write_test() {
   let assert Ok(settled) = core.settle(core_handle)
   assert settled.value == types.Stable
   assert settled.errors == []
-  let assert Ok(gate) = ffi.receive(started, 1000)
-  ffi.send(gate, Nil)
-  assert ffi.receive(late, 200) == Error(Nil)
+  let assert Ok(gate) = process.receive(started, 1000)
+  process.send(gate, Nil)
+  assert process.receive(late, 200) == Error(Nil)
 
   let assert Ok(retired_caller) = core.retire(core_handle, caller_id)
   assert retired_caller.errors == []
@@ -452,8 +458,8 @@ fn await_crash_errors(
   case has_component_crash(errors, provider_id) || attempts <= 0 {
     True -> errors
     False -> {
-      let delay = ffi.new_subject()
-      let _ = ffi.receive(delay, 20)
+      let delay = process.new_ref()
+      let _ = process.receive(delay, 20)
       case core.settle(handle) {
         Ok(outcome) ->
           await_crash_errors(

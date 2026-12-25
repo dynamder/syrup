@@ -14,8 +14,8 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 
-type View =
-  Dict(Key, Int)
+type DependencyProviders =
+  Dict(Key, ComponentId)
 
 type ScopedKey =
   #(Namespace, Key)
@@ -36,21 +36,27 @@ type Entry {
     retired: Bool,
     blocked: Option(String),
     pending: Pending,
-    committed_view: View,
+    committed_view: DependencyProviders,
   )
 }
 
+/// `entries` is the component registry by id, including keyless and multi-key
+/// components in every lifecycle state. `providers` indexes published
+/// `ScopedKey` values to a provider `ComponentId` rather than storing entries:
+/// one component may provide several keys or none, a key can be withdrawn
+/// while its component still exists, and binding values live in provider
+/// actors rather than here.
 pub opaque type Env {
   Env(
     state: EnvState,
-    entries: Dict(Int, Entry),
-    providers: Dict(ScopedKey, Int),
-    next_id: Int,
+    entries: Dict(ComponentId, Entry),
+    providers: Dict(ScopedKey, ComponentId),
+    next_id: ComponentId,
   )
 }
 
 pub type Action {
-  StartComponent(component.ComponentHandle, View)
+  StartComponent(component.ComponentHandle, DependencyProviders)
   StopComponent(component.ComponentHandle)
   ContinueUnload(component.ComponentHandle)
   ShutdownComponent(ComponentId, component.ComponentHandle)
@@ -68,7 +74,7 @@ pub fn next_id(env: Env) {
   env.next_id
 }
 
-pub fn validate_parent(env: Env, parent: Option(Int)) {
+pub fn validate_parent(env: Env, parent: Option(ComponentId)) {
   case parent {
     None -> Ok(Nil)
     Some(id) ->
@@ -83,7 +89,10 @@ pub fn validate_parent(env: Env, parent: Option(Int)) {
   }
 }
 
-pub fn parent_of(env: Env, id: Int) -> Result(Option(ComponentId), EnvError) {
+pub fn parent_of(
+  env: Env,
+  id: ComponentId,
+) -> Result(Option(ComponentId), EnvError) {
   case dict.get(env.entries, id) {
     Ok(e) -> Ok(e.parent)
     Error(_) -> Error(UnknownComponent(id))
@@ -126,14 +135,14 @@ pub fn add_component(
   #(env, id)
 }
 
-pub fn mark_retired(env: Env, id: Int) {
+pub fn mark_retired(env: Env, id: ComponentId) {
   case dict.has_key(env.entries, id) {
     True -> Ok(retire_subtree(env, id))
     False -> Error(UnknownComponent(id))
   }
 }
 
-pub fn retire_subtree(env: Env, root: Int) {
+pub fn retire_subtree(env: Env, root: ComponentId) {
   let targets =
     dict.to_list(env.entries)
     |> list.filter(fn(pair) { reaches(env, pair.0, root) })
@@ -141,7 +150,7 @@ pub fn retire_subtree(env: Env, root: Int) {
   mark_retired_ids(env, targets)
 }
 
-fn retire_descendants(env: Env, root: Int) {
+fn retire_descendants(env: Env, root: ComponentId) {
   let targets =
     dict.to_list(env.entries)
     |> list.filter(fn(pair) { pair.0 != root && reaches(env, pair.0, root) })
@@ -149,7 +158,7 @@ fn retire_descendants(env: Env, root: Int) {
   mark_retired_ids(env, targets)
 }
 
-fn mark_retired_ids(env: Env, ids: List(Int)) {
+fn mark_retired_ids(env: Env, ids: List(ComponentId)) {
   case ids {
     [] -> env
     _ -> {
@@ -165,14 +174,14 @@ fn mark_retired_ids(env: Env, ids: List(Int)) {
   }
 }
 
-pub fn handle(env: Env, id: Int) {
+pub fn handle(env: Env, id: ComponentId) {
   case dict.get(env.entries, id) {
     Ok(e) -> Ok(e.handle)
     Error(_) -> Error(UnknownComponent(id))
   }
 }
 
-pub fn loading_ack(env: Env, id: Int) {
+pub fn loading_ack(env: Env, id: ComponentId) {
   change(env, id, fn(e) {
     case e.pending {
       PendingLoad -> Entry(..e, pending: PendingNone)
@@ -181,7 +190,7 @@ pub fn loading_ack(env: Env, id: Int) {
   })
 }
 
-pub fn activate(env: Env, id: Int, keys: List(Key)) {
+pub fn activate(env: Env, id: ComponentId, keys: List(Key)) {
   case dict.get(env.entries, id) {
     Error(_) -> env
     Ok(e) -> {
@@ -199,7 +208,7 @@ pub fn activate(env: Env, id: Int, keys: List(Key)) {
   }
 }
 
-pub fn enter_unloading(env: Env, id: Int, blocked) {
+pub fn enter_unloading(env: Env, id: ComponentId, blocked) {
   let env =
     change(env, id, fn(e) {
       let mark = case blocked {
@@ -217,7 +226,7 @@ pub fn enter_unloading(env: Env, id: Int, blocked) {
   Env(..env, providers: dict.filter(env.providers, keep))
 }
 
-pub fn component_crashed(env: Env, id: Int) -> Result(Env, Nil) {
+pub fn component_crashed(env: Env, id: ComponentId) -> Result(Env, Nil) {
   case dict.get(env.entries, id) {
     Error(_) -> Error(Nil)
     Ok(_) -> {
@@ -234,7 +243,7 @@ pub fn component_crashed(env: Env, id: Int) -> Result(Env, Nil) {
   }
 }
 
-pub fn became_inactive(env: Env, id: Int) {
+pub fn became_inactive(env: Env, id: ComponentId) {
   env
   |> change(id, fn(e) {
     Entry(
@@ -247,7 +256,10 @@ pub fn became_inactive(env: Env, id: Int) {
   |> retire_descendants(id)
 }
 
-pub fn target_view(env: Env, id: Int) -> Result(Dict(String, Int), Nil) {
+pub fn target_view(
+  env: Env,
+  id: ComponentId,
+) -> Result(DependencyProviders, Nil) {
   case dict.get(env.entries, id) {
     Error(_) -> Error(Nil)
     Ok(e) -> resolve_view(env, e.schema.namespace, e.schema.deps)
@@ -266,7 +278,7 @@ pub fn is_published_provider_in(
   env: Env,
   namespace: Namespace,
   key: Key,
-  provider: Int,
+  provider: ComponentId,
 ) -> Bool {
   case dict.get(env.providers, #(namespace, key)) {
     Error(_) -> False
@@ -279,7 +291,10 @@ pub fn is_published_provider_in(
   }
 }
 
-pub fn component_namespace(env: Env, id: Int) -> Result(Namespace, Nil) {
+pub fn component_namespace(
+  env: Env,
+  id: ComponentId,
+) -> Result(Namespace, Nil) {
   case dict.get(env.entries, id) {
     Ok(e) -> Ok(e.schema.namespace)
     Error(_) -> Error(Nil)
@@ -320,7 +335,7 @@ pub fn quiesce(env: Env) {
   Env(..env, state: Stable)
 }
 
-fn fingerprint(view: View) {
+fn fingerprint(view: DependencyProviders) {
   view
   |> dict.to_list
   |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
@@ -343,7 +358,7 @@ fn drop_retired(env: Env) {
   })
 }
 
-fn decide(env: Env, id: Int, e: Entry) {
+fn decide(env: Env, id: ComponentId, e: Entry) {
   case e.pending, e.life {
     PendingNone, LifecycleInactive ->
       case resolve_view(env, e.schema.namespace, e.schema.deps) {
@@ -364,7 +379,7 @@ fn decide(env: Env, id: Int, e: Entry) {
   }
 }
 
-fn start_inactive(env: Env, id: Int, e: Entry, view) {
+fn start_inactive(env: Env, id: ComponentId, e: Entry, view) {
   let blocked = e.blocked == Some(fingerprint(view))
   let free = claims_clear(env, id, e.schema.namespace, e.schema.provides)
   case blocked || !free {
@@ -383,7 +398,7 @@ fn start_inactive(env: Env, id: Int, e: Entry, view) {
   }
 }
 
-fn live(env: Env, id: Int, e: Entry) {
+fn live(env: Env, id: ComponentId, e: Entry) {
   let dead =
     e.retired
     || case resolve_view(env, e.schema.namespace, e.schema.deps) {
@@ -399,11 +414,11 @@ fn live(env: Env, id: Int, e: Entry) {
   }
 }
 
-fn put(env: Env, id: Int, e: Entry) {
+fn put(env: Env, id: ComponentId, e: Entry) {
   Env(..env, entries: dict.insert(env.entries, id, e))
 }
 
-fn change(env: Env, id: Int, update: fn(Entry) -> Entry) {
+fn change(env: Env, id: ComponentId, update: fn(Entry) -> Entry) {
   case dict.get(env.entries, id) {
     Error(_) -> env
     Ok(e) -> put(env, id, update(e))
@@ -424,7 +439,12 @@ fn resolve_view(env: Env, namespace: Namespace, deps: List(Key)) {
   })
 }
 
-fn claims_clear(env: Env, id: Int, namespace: Namespace, provides: List(Key)) {
+fn claims_clear(
+  env: Env,
+  id: ComponentId,
+  namespace: Namespace,
+  provides: List(Key),
+) {
   env.entries
   |> dict.to_list
   |> list.all(fn(pair) {
@@ -442,7 +462,7 @@ fn claiming(life: Lifecycle) {
 
 fn has_dependents(
   env: Env,
-  id: Int,
+  id: ComponentId,
   namespace: Namespace,
   provides: List(Key),
 ) {
@@ -461,7 +481,7 @@ fn shares(left: List(Key), right: List(Key)) {
   list.any(left, fn(key) { list.contains(right, key) })
 }
 
-fn reaches(env: Env, id: Int, root: Int) {
+fn reaches(env: Env, id: ComponentId, root: ComponentId) {
   case id == root {
     True -> True
     False ->

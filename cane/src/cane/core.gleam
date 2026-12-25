@@ -6,7 +6,7 @@ import cane/effect.{type ComponentSchema}
 import cane/env
 import cane/protocol
 import cane/runtime/actor as rt
-import cane/runtime/ffi
+import cane/runtime/process
 import cane/types.{
   type ComponentId, type CoreError, type EnvError, type Key, type Outcome,
   type Value, ComponentCrashed, CoreComponentStartFailed, CoreEnvError, Outcome,
@@ -33,36 +33,36 @@ type LookupReply =
   Result(Outcome(Option(Value)), CoreError)
 
 type SettleKind {
-  Inserting(ffi.Subject(InsertReply), ComponentId)
-  Retiring(ffi.Subject(RetireReply))
+  Inserting(process.ActorRef(InsertReply), ComponentId)
+  Retiring(process.ActorRef(RetireReply))
   Background
 }
 
 type Work {
   Idle
   Settling(SettleKind)
-  AwaitLookupView(ffi.Subject(LookupReply), Key, ComponentId)
-  AwaitLookupValue(ffi.Subject(LookupReply), Key, ComponentId, ComponentId)
+  AwaitLookupView(process.ActorRef(LookupReply), Key, ComponentId)
+  AwaitLookupValue(process.ActorRef(LookupReply), Key, ComponentId, ComponentId)
 }
 
 type CoreState {
   CoreState(
     env: env.Env,
-    subject: ffi.Subject(protocol.CoreMessage),
+    subject: process.ActorRef(protocol.CoreMessage),
     factory: factory_supervisor.Supervisor(
       component.StartArgs,
       component.ComponentHandle,
     ),
-    factory_pid: ffi.Pid,
+    factory_pid: process.Pid,
     queue: List(protocol.CoreMessage),
     work: Work,
     errors: List(EnvError),
-    monitors: Dict(ComponentId, ffi.MonitorRef),
+    monitors: Dict(ComponentId, process.MonitorRef),
   )
 }
 
 pub opaque type CoreHandle {
-  CoreHandle(ffi.Subject(protocol.CoreMessage))
+  CoreHandle(process.ActorRef(protocol.CoreMessage))
 }
 
 fn init_state(subject) -> Result(CoreState, String) {
@@ -77,7 +77,7 @@ fn init_state(subject) -> Result(CoreState, String) {
         env: env.new(),
         subject: subject,
         factory: started.data,
-        factory_pid: ffi.coerce_pid(started.pid),
+        factory_pid: process.coerce_pid(started.pid),
         queue: [],
         work: Idle,
         errors: [],
@@ -91,12 +91,12 @@ pub fn start() {
   |> result.map(CoreHandle)
 }
 
-pub fn start_supervised_child(ready: ffi.Subject(CoreHandle)) {
+pub fn start_supervised_child(ready: process.ActorRef(CoreHandle)) {
   let init = fn(subject) {
     case init_state(subject) {
       Error(reason) -> Error(reason)
       Ok(state) -> {
-        ffi.send(ready, CoreHandle(subject))
+        process.send(ready, CoreHandle(subject))
         Ok(state)
       }
     }
@@ -106,7 +106,7 @@ pub fn start_supervised_child(ready: ffi.Subject(CoreHandle)) {
 
 fn call(core: CoreHandle, make) {
   case core {
-    CoreHandle(subject) -> ffi.call(subject, call_timeout_ms, make)
+    CoreHandle(subject) -> process.call(subject, call_timeout_ms, make)
   }
 }
 
@@ -169,7 +169,7 @@ fn handle_message(state: CoreState, message: protocol.CoreMessage) {
             Error(_) -> Error(Nil)
           }
       }
-      ffi.send(reply, target)
+      process.send(reply, target)
       actor.continue(state)
     }
     protocol.GetProviderHandle(reply, provider) -> {
@@ -177,7 +177,7 @@ fn handle_message(state: CoreState, message: protocol.CoreMessage) {
         Ok(handle) -> Ok(handle)
         Error(_) -> Error(Nil)
       }
-      ffi.send(reply, found)
+      process.send(reply, found)
       actor.continue(state)
     }
     protocol.ParentOf(reply, id) -> {
@@ -185,7 +185,7 @@ fn handle_message(state: CoreState, message: protocol.CoreMessage) {
         Ok(parent) -> Ok(parent)
         Error(e) -> Error(CoreEnvError(e))
       }
-      ffi.send(reply, found)
+      process.send(reply, found)
       actor.continue(state)
     }
     protocol.ComponentDown(monitor, reason) ->
@@ -196,7 +196,7 @@ fn handle_message(state: CoreState, message: protocol.CoreMessage) {
       actor.continue(instantiate_from_component(state, reply, parent, schema))
     protocol.RetireSubtree(reply, root) -> {
       let next = env.retire_subtree(state.env, root)
-      ffi.send(reply, Nil)
+      process.send(reply, Nil)
       actor.continue(kick_settle(CoreState(..state, env: next)))
     }
     _ ->
@@ -220,7 +220,7 @@ fn start_client(state: CoreState, client) {
       start_insert(state, reply, parent, schema)
     protocol.Retire(reply, id) -> start_retire(state, reply, id)
     protocol.Settle(reply) -> {
-      ffi.send(reply, Ok(Outcome(value: Stable, errors: state.errors)))
+      process.send(reply, Ok(Outcome(value: Stable, errors: state.errors)))
       pump(CoreState(..state, errors: []))
     }
     protocol.Lookup(reply, caller, key) ->
@@ -231,10 +231,10 @@ fn start_client(state: CoreState, client) {
 
 fn fail_client(
   state: CoreState,
-  reply: ffi.Subject(Result(Outcome(a), CoreError)),
+  reply: process.ActorRef(Result(Outcome(a), CoreError)),
   error: CoreError,
 ) {
-  ffi.send(reply, Error(error))
+  process.send(reply, Error(error))
   pump(state)
 }
 
@@ -266,7 +266,7 @@ fn launch(
     None -> Ok(None)
     Some(parent_id) ->
       case env.handle(state.env, parent_id) {
-        Ok(handle) -> Ok(Some(ffi.subject_pid(handle)))
+        Ok(handle) -> Ok(Some(process.subject_pid(handle)))
         Error(_) -> Error(CoreEnvError(UnknownComponent(parent_id)))
       }
   }
@@ -285,7 +285,7 @@ fn launch(
           Error(CoreComponentStartFailed(id, string.inspect(error)))
         Ok(started) -> {
           let handle = started.data
-          let monitor = ffi.monitor(ffi.subject_pid(handle))
+          let monitor = process.monitor(process.subject_pid(handle))
           let monitors = dict.insert(state.monitors, id, monitor)
           Ok(#(CoreState(..state, monitors: monitors), handle))
         }
@@ -296,26 +296,26 @@ fn launch(
 
 fn instantiate_from_component(
   state: CoreState,
-  reply: ffi.Subject(Result(ComponentId, CoreError)),
+  reply: process.ActorRef(Result(ComponentId, CoreError)),
   parent: ComponentId,
   schema: ComponentSchema,
 ) {
   case env.validate_instantiate_parent(state.env, parent) {
     Error(e) -> {
-      ffi.send(reply, Error(CoreEnvError(e)))
+      process.send(reply, Error(CoreEnvError(e)))
       state
     }
     Ok(_) -> {
       let id = env.next_id(state.env)
       case launch(state, id, schema, Some(parent)) {
         Error(e) -> {
-          ffi.send(reply, Error(e))
+          process.send(reply, Error(e))
           state
         }
         Ok(#(state, handle)) -> {
           let #(next_env, added) =
             env.add_component(state.env, Some(parent), schema, handle)
-          ffi.send(reply, Ok(added))
+          process.send(reply, Ok(added))
           kick_settle(CoreState(..state, env: next_env))
         }
       }
@@ -415,7 +415,7 @@ fn run_actions(state: CoreState, actions) {
       }
       env.ShutdownComponent(id, h) -> {
         case dict.get(state.monitors, id) {
-          Ok(ref) -> ffi.demonitor(ref)
+          Ok(ref) -> process.demonitor(ref)
           Error(_) -> Nil
         }
         component.send(h, protocol.Stop)
@@ -436,10 +436,10 @@ fn finish_settling(state: CoreState, kind: SettleKind) {
 
 fn reply_value(
   state: CoreState,
-  reply: ffi.Subject(Result(Outcome(a), CoreError)),
+  reply: process.ActorRef(Result(Outcome(a), CoreError)),
   value: a,
 ) {
-  ffi.send(reply, Ok(Outcome(value: value, errors: state.errors)))
+  process.send(reply, Ok(Outcome(value: value, errors: state.errors)))
   pump(CoreState(..state, work: Idle, errors: []))
 }
 
@@ -482,7 +482,7 @@ fn published_for(
 }
 
 fn reply_lookup(state: CoreState, reply, value) {
-  ffi.send(reply, Ok(Outcome(value: value, errors: state.errors)))
+  process.send(reply, Ok(Outcome(value: value, errors: state.errors)))
   let state = CoreState(..state, work: Idle, errors: [])
   case env.state(state.env) {
     Stable -> pump(state)
@@ -501,7 +501,7 @@ fn provider_unresponsive(state: CoreState, provider: ComponentId) {
       case env.handle(state.env, provider) {
         Error(_) -> state
         Ok(handle) -> {
-          ffi.kill_process(ffi.subject_pid(handle))
+          process.kill(process.subject_pid(handle))
           state
         }
       }
@@ -543,13 +543,13 @@ fn component_down(state: CoreState, monitor, reason) {
 }
 
 fn invalidate_lookup(state: CoreState, reply, errors) {
-  ffi.send(reply, Ok(Outcome(value: None, errors: errors)))
+  process.send(reply, Ok(Outcome(value: None, errors: errors)))
   CoreState(..state, work: Idle, errors: [])
 }
 
 fn monitor_owner(
-  monitors: Dict(ComponentId, ffi.MonitorRef),
-  monitor: ffi.MonitorRef,
+  monitors: Dict(ComponentId, process.MonitorRef),
+  monitor: process.MonitorRef,
 ) {
   dict.to_list(monitors)
   |> list.find(fn(pair) { pair.1 == monitor })

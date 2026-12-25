@@ -1,6 +1,6 @@
 import cane/core
 import cane/env
-import cane/runtime/ffi
+import cane/runtime/process
 import cane/types
 import gleam/dict
 import gleam/dynamic
@@ -60,10 +60,10 @@ pub fn retired_inactive_is_removed_test() {
 
 pub fn provider_view_change_stops_loading_and_active_test() {
   let env0 = env.new()
-  let provider_handle = ffi.new_subject()
-  let loading_handle = ffi.new_subject()
-  let active_handle = ffi.new_subject()
-  let replacement_handle = ffi.new_subject()
+  let provider_handle = process.new_ref()
+  let loading_handle = process.new_ref()
+  let active_handle = process.new_ref()
+  let replacement_handle = process.new_ref()
   let #(env1, provider) =
     env.add_component(
       env0,
@@ -119,8 +119,8 @@ pub fn provider_view_change_stops_loading_and_active_test() {
 
 pub fn published_provider_tracks_active_provider_test() {
   let env0 = env.new()
-  let provider_handle = ffi.new_subject()
-  let replacement_handle = ffi.new_subject()
+  let provider_handle = process.new_ref()
+  let replacement_handle = process.new_ref()
   let #(env1, provider) =
     env.add_component(
       env0,
@@ -188,7 +188,7 @@ pub fn lookup_invalidation_only_touches_involved_components_test() {
 
 pub fn retired_active_provider_is_not_published_test() {
   let env0 = env.new()
-  let provider_handle = ffi.new_subject()
+  let provider_handle = process.new_ref()
   let #(env1, provider) =
     env.add_component(
       env0,
@@ -212,7 +212,7 @@ pub fn retired_active_provider_is_not_published_test() {
     provider,
   )
 
-  let dependent_handle = ffi.new_subject()
+  let dependent_handle = process.new_ref()
   let #(env5, dependent) =
     env.add_component(
       env4,
@@ -225,7 +225,7 @@ pub fn retired_active_provider_is_not_published_test() {
 
 pub fn instantiate_parent_requires_serving_state_test() {
   let env0 = env.new()
-  let handle = ffi.new_subject()
+  let handle = process.new_ref()
   let assert Error(types.InstantiateFailed(9, None, _)) =
     env.validate_instantiate_parent(env0, 9)
   let #(env1, id) =
@@ -251,10 +251,10 @@ pub fn instantiate_parent_requires_serving_state_test() {
 
 pub fn became_inactive_retires_remaining_descendants_test() {
   let env0 = env.new()
-  let parent_handle = ffi.new_subject()
-  let child_handle = ffi.new_subject()
-  let grand_handle = ffi.new_subject()
-  let unrelated_handle = ffi.new_subject()
+  let parent_handle = process.new_ref()
+  let child_handle = process.new_ref()
+  let grand_handle = process.new_ref()
+  let unrelated_handle = process.new_ref()
   let #(env1, parent) =
     env.add_component(
       env0,

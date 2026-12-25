@@ -71,3 +71,10 @@ pub fn to_dynamic(value: a) -> Dynamic
 
 @external(erlang, "cane_runtime_ffi", "println")
 pub fn println(text: String) -> Nil
+
+@external(erlang, "cane_runtime_ffi", "actor_select_monitored")
+pub fn select_monitored(
+  value: a,
+  subject: Subject(message),
+  on_down: fn(Pid, MonitorRef, String) -> message,
+) -> a

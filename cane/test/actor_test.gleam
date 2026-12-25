@@ -1,6 +1,6 @@
 import cane/core
 import cane/runtime/actor as rt
-import cane/runtime/ffi
+import cane/runtime/process
 import cane/supervisor
 import cane/types
 import gleam/dynamic
@@ -9,9 +9,9 @@ import gleam/otp/actor
 import support
 
 type EchoMessage {
-  Add(value: Int, reply: ffi.Subject(Int))
+  Add(value: Int, reply: process.ActorRef(Int))
   Bump(value: Int)
-  Current(reply: ffi.Subject(Int))
+  Current(reply: process.ActorRef(Int))
 }
 
 fn handle_echo(
@@ -21,12 +21,12 @@ fn handle_echo(
   case message {
     Add(value, reply) -> {
       let next = state + value
-      ffi.send(reply, next)
+      process.send(reply, next)
       actor.continue(next)
     }
     Bump(value) -> actor.continue(state + value)
     Current(reply) -> {
-      ffi.send(reply, state)
+      process.send(reply, state)
       actor.continue(state)
     }
   }
@@ -36,9 +36,9 @@ pub fn actor_start_call_and_send_test() {
   let assert Ok(started) =
     rt.start_with_subject_linked(fn(_subject) { 0 }, handle_echo, None)
   let handle = started.data
-  let assert 5 = ffi.call(handle, 1000, fn(reply) { Add(value: 5, reply:) })
-  ffi.send(handle, Bump(3))
-  let assert 8 = ffi.call(handle, 1000, fn(reply) { Current(reply:) })
+  let assert 5 = process.call(handle, 1000, fn(reply) { Add(value: 5, reply:) })
+  process.send(handle, Bump(3))
+  let assert 8 = process.call(handle, 1000, fn(reply) { Current(reply:) })
 }
 
 pub fn core_supervisor_baseline_test() {

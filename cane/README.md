@@ -2,7 +2,7 @@
 
 Cane is a Gleam component runtime built on a layered lifecycle state machine and a distributed binding table.
 
-- A component is a BEAM process with its own lifecycle phase (`Inactive`, `Loading`, `Active`, `Unloading`), effect iterator, binding table, view, and undo stack.
+- A component is a BEAM process with its own lifecycle phase (`Inactive`, `Loading`, `Active`, `Unloading`), effect iterator, own bindings, dependency-provider view, and undo stack.
 - The core actor owns global scheduling (`Stable` / `Unstable`), the component registry, provider claims, dependency resolution, and monitors. It never stores key values.
 - Binding values exist only in the provider component that provides them; other components resolve providers through their view and operate on the provider mailbox directly.
 
@@ -80,7 +80,7 @@ Every `ComponentSchema` carries a `Namespace`. Registry providers, claims, depen
 - `key.decode(contract, value)` decodes a stored `Value`.
 - `key.decode_outcome(contract, result)` decodes only `StepResult::Value`; `StepResult::Custom`, `StepResult::Component`, and `StepResult::Nothing` are errors, so side-effect results are never mistaken for key values.
 
-The kernel does not interpret key semantics. Component-owned `OperationHandler` callbacks decode operation arguments, current values, and outcomes using the same contract.
+The kernel does not interpret key semantics. Each operation is registered separately with `eff.with_operation(schema, key, op, handler)`. An `OperationHandler` is `fn(Dynamic, Option(Value)) -> Result(#(Value, Dynamic), String)`: it receives the operation argument and current binding snapshot and returns the new value and outcome, decoding them with the same key contract. `eff.Operate(key, op, arg)` selects the handler by key then op; missing keys, bindings, or handlers surface explicit operate errors.
 
 ## Replacement and dependent reactivation
 
@@ -118,7 +118,7 @@ sh scripts/check_gate.sh
 Project layout:
 
 - `src/cane.gleam` and `src/cane/*.gleam`: public runtime, effect protocol, environment, typed key contracts, custom undo service, and supervisor.
-- `src/cane/runtime/`: OTP actor boundary and thin Erlang FFI-only facilities.
+- `src/cane/runtime/`: OTP actor boundary, opaque `process` facade, and thin Erlang FFI-only facilities. Domain modules and tests import `cane/runtime/process`; `cane/runtime/ffi` stays internal to `src/cane/runtime/`.
 - `test/`: lifecycle, effect, operate, tree, namespace, typed contract, and replacement tests.
 
 ## FFI and gate constraints
@@ -128,7 +128,7 @@ Project layout:
 - Author Gleam code must not import `gleam/io`, `gleam/erlang`, `gleam/time`, or `gleam/random`, and must not use `os:` FFI.
 - `erlang:` and `@external(erlang, ...)` declarations are allowed only under `src/cane/runtime/`.
 - No author `.gleam` file may contain the substring `atom` (case-insensitive), including comments, demo code, and tests.
-- Terminal output for the demo goes through the thin `println` wrapper in `src/cane/runtime/`; OTP facilities are wrapped there rather than reimplemented.
+- Terminal output for the demo goes through `process.println` from `src/cane/runtime/`; OTP facilities are wrapped there rather than reimplemented.
 
 ## Link and crash semantics
 

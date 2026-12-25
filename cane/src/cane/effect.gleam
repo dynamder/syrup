@@ -4,8 +4,8 @@ import cane/step_result.{type StepResult}
 import cane/types.{
   type Key, type Namespace, type OperationHandler, type Value, default_namespace,
 }
+import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
-import gleam/option.{type Option, None, Some}
 
 pub type Custom =
   fn() -> Dynamic
@@ -37,7 +37,7 @@ pub type ComponentSchema {
     deps: List(Key),
     provides: List(Key),
     effect: EffectFactory,
-    operation: Option(OperationHandler),
+    operations: Dict(Key, Dict(String, OperationHandler)),
   )
 }
 
@@ -53,7 +53,7 @@ pub fn schema(
     deps:,
     provides:,
     effect:,
-    operation: None,
+    operations: dict.new(),
   )
 }
 
@@ -66,14 +66,31 @@ pub fn schema_in(
   provides: List(Key),
   effect: EffectFactory,
 ) -> ComponentSchema {
-  ComponentSchema(namespace:, name:, deps:, provides:, effect:, operation: None)
+  ComponentSchema(
+    namespace:,
+    name:,
+    deps:,
+    provides:,
+    effect:,
+    operations: dict.new(),
+  )
 }
 
+/// Registers `handler` for `key`'s `op`; each operation has its own handler.
 pub fn with_operation(
   schema: ComponentSchema,
-  operation: OperationHandler,
+  key: Key,
+  op: String,
+  handler: OperationHandler,
 ) -> ComponentSchema {
-  ComponentSchema(..schema, operation: Some(operation))
+  let key_operations = case dict.get(schema.operations, key) {
+    Ok(operations) -> dict.insert(operations, op, handler)
+    Error(_) -> dict.insert(dict.new(), op, handler)
+  }
+  ComponentSchema(
+    ..schema,
+    operations: dict.insert(schema.operations, key, key_operations),
+  )
 }
 
 pub fn step(effect: Effect, last: StepResult) -> #(EffectStep, Effect) {

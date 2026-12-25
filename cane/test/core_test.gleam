@@ -2,7 +2,7 @@ import cane/core
 import cane/custom
 import cane/effect as eff
 import cane/runtime/actor as rt
-import cane/runtime/ffi
+import cane/runtime/process
 import cane/types
 import gleam/dynamic
 import gleam/option.{None, Some}
@@ -64,35 +64,35 @@ pub fn core_lifecycle_lookup_and_retire_test() {
 
 pub fn core_custom_worker_is_async_and_replies_after_stable_test() {
   let assert Ok(handle) = core.start()
-  let started = ffi.new_subject()
+  let started = process.new_ref()
   let run = fn() {
-    let gate = ffi.new_subject()
-    ffi.send(started, gate)
-    let _ = ffi.receive(gate, 5000)
+    let gate = process.new_ref()
+    process.send(started, gate)
+    let _ = process.receive(gate, 5000)
     dynamic.string("from-custom")
   }
   let schema =
     eff.schema("custom", [], ["result"], fn() {
       support.custom_then_provide_effect(run, "result", fn(value) { value })
     })
-  let done = ffi.new_subject()
+  let done = process.new_ref()
   let core_handle = handle
   let assert Ok(caller_started) =
     rt.start_with_subject_linked(fn(_) { Nil }, idle_caller, None)
   let caller = caller_started.data
-  ffi.send(
+  process.send(
     caller,
     Call(fn() {
       let result = core.insert(core_handle, None, schema)
-      ffi.send(done, result)
+      process.send(done, result)
       Nil
     }),
   )
 
-  let assert Ok(gate) = ffi.receive(started, 5000)
-  assert ffi.receive(done, 100) == Error(Nil)
-  ffi.send(gate, Nil)
-  let assert Ok(inserted_result) = ffi.receive(done, 5000)
+  let assert Ok(gate) = process.receive(started, 5000)
+  assert process.receive(done, 100) == Error(Nil)
+  process.send(gate, Nil)
+  let assert Ok(inserted_result) = process.receive(done, 5000)
   let assert Ok(inserted) = inserted_result
   assert inserted.errors == []
   let id = inserted.value
@@ -119,10 +119,10 @@ pub fn core_abort_rollback_and_lifo_undo_test() {
   assert settled_abort.errors == []
   assert settled_abort.value == types.Stable
 
-  let events = ffi.new_subject()
+  let events = process.new_ref()
   let run = fn() {
-    custom.register_undo(fn() { ffi.send(events, "first") })
-    custom.register_undo(fn() { ffi.send(events, "second") })
+    custom.register_undo(fn() { process.send(events, "first") })
+    custom.register_undo(fn() { process.send(events, "second") })
     dynamic.string("from-custom")
   }
   let lifo =
@@ -142,8 +142,8 @@ pub fn core_abort_rollback_and_lifo_undo_test() {
   assert settled.value == types.Stable
   let assert Error(error) = core.lookup(handle, lifo_id, "k")
   assert error == types.CoreEnvError(types.UnknownComponent(lifo_id))
-  assert ffi.receive(events, 1000) == Ok("second")
-  assert ffi.receive(events, 1000) == Ok("first")
+  assert process.receive(events, 1000) == Ok("second")
+  assert process.receive(events, 1000) == Ok("first")
 }
 
 pub fn core_custom_failure_and_unsupported_steps_test() {
@@ -177,9 +177,9 @@ pub fn core_custom_failure_and_unsupported_steps_test() {
 
 pub fn custom_failure_runs_registered_undo_test() {
   let assert Ok(handle) = core.start()
-  let compensated = ffi.new_subject()
+  let compensated = process.new_ref()
   let failing = fn() {
-    custom.register_undo(fn() { ffi.send(compensated, "undone") })
+    custom.register_undo(fn() { process.send(compensated, "undone") })
     panic as "boom"
   }
   let schema =
@@ -190,7 +190,7 @@ pub fn custom_failure_runs_registered_undo_test() {
   let id = outcome.value
   let assert [types.CustomFailed(failed_id, _)] = outcome.errors
   assert failed_id == id
-  assert ffi.receive(compensated, 1000) == Ok("undone")
+  assert process.receive(compensated, 1000) == Ok("undone")
   let assert Ok(found) = core.lookup(handle, id, "k")
   assert found.value == None
 
@@ -203,9 +203,9 @@ pub fn custom_failure_runs_registered_undo_test() {
 
 pub fn provider_undo_runs_after_dependents_inactive_test() {
   let assert Ok(handle) = core.start()
-  let events = ffi.new_subject()
+  let events = process.new_ref()
   let provider_run = fn() {
-    custom.register_undo(fn() { ffi.send(events, "provider") })
+    custom.register_undo(fn() { process.send(events, "provider") })
     dynamic.string("started")
   }
   let provider_schema =
@@ -219,7 +219,7 @@ pub fn provider_undo_runs_after_dependents_inactive_test() {
   let provider_id = provider_out.value
 
   let dependent_run = fn() {
-    custom.register_undo(fn() { ffi.send(events, "dependent") })
+    custom.register_undo(fn() { process.send(events, "dependent") })
     dynamic.string("done")
   }
   let dependent_schema =
@@ -231,9 +231,9 @@ pub fn provider_undo_runs_after_dependents_inactive_test() {
 
   let assert Ok(retired) = core.retire(handle, provider_id)
   assert retired.errors == []
-  assert ffi.receive(events, 1000) == Ok("dependent")
-  assert ffi.receive(events, 1000) == Ok("provider")
-  assert ffi.receive(events, 100) == Error(Nil)
+  assert process.receive(events, 1000) == Ok("dependent")
+  assert process.receive(events, 1000) == Ok("provider")
+  assert process.receive(events, 100) == Error(Nil)
 }
 
 pub fn lookup_after_provider_withdrawal_returns_none_test() {
