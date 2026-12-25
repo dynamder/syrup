@@ -1,10 +1,10 @@
-import cane/binding.{type Value}
 import cane/core
 import cane/effect as eff
 import cane/protocol
 import cane/runtime/actor as rt
 import cane/runtime/process
 import cane/supervisor
+import cane/symbol_table.{type Value}
 import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -14,7 +14,7 @@ import support
 fn instantiate_then_provide(
   tag: String,
   child: eff.ComponentSchema,
-  report: process.ActorRef(#(String, Int)),
+  report: process.ActorRef(#(String, eff.ComponentId)),
   key: String,
   value: Dynamic,
 ) -> eff.Effect {
@@ -33,7 +33,9 @@ fn instantiate_then_provide(
   })
 }
 
-fn collect_ids(report: process.ActorRef(#(String, Int))) -> #(Int, Int) {
+fn collect_ids(
+  report: process.ActorRef(#(String, eff.ComponentId)),
+) -> #(eff.ComponentId, eff.ComponentId) {
   let first = receive_report(report)
   let second = receive_report(report)
   case first.0, second.0 {
@@ -43,19 +45,21 @@ fn collect_ids(report: process.ActorRef(#(String, Int))) -> #(Int, Int) {
   }
 }
 
-fn receive_report(report: process.ActorRef(#(String, Int))) -> #(String, Int) {
+fn receive_report(
+  report: process.ActorRef(#(String, eff.ComponentId)),
+) -> #(String, eff.ComponentId) {
   let assert Ok(pair) = process.receive(report, 3000)
   pair
 }
 
 fn insert_tree(
   handle: core.CoreHandle,
-  report: process.ActorRef(#(String, Int)),
-) -> #(Int, Int, Int) {
+  report: process.ActorRef(#(String, eff.ComponentId)),
+) -> #(eff.ComponentId, eff.ComponentId, eff.ComponentId) {
   let grand =
     support.provides_schema("grand", [], [#("grand", dynamic.string("g"))])
   let child =
-    eff.schema("child", [], ["child"], fn() -> eff.Effect {
+    eff.schema("child", fn() -> eff.Effect {
       instantiate_then_provide(
         "grand",
         grand,
@@ -64,8 +68,10 @@ fn insert_tree(
         dynamic.string("c"),
       )
     })
+    |> eff.provides(["child"])
+    |> eff.build()
   let parent =
-    eff.schema("parent", [], ["parent"], fn() -> eff.Effect {
+    eff.schema("parent", fn() -> eff.Effect {
       instantiate_then_provide(
         "child",
         child,
@@ -74,18 +80,20 @@ fn insert_tree(
         dynamic.string("p"),
       )
     })
+    |> eff.provides(["parent"])
+    |> eff.build()
   let assert Ok(out) = core.insert(handle, None, parent)
   assert out.errors == []
   let parent_id = out.value
   let #(child_id, grand_id) = collect_ids(report)
-  assert parent_id < child_id
-  assert child_id < grand_id
+  assert eff.component_id_to_int(parent_id) < eff.component_id_to_int(child_id)
+  assert eff.component_id_to_int(child_id) < eff.component_id_to_int(grand_id)
   #(parent_id, child_id, grand_id)
 }
 
 fn assert_string_lookup(
   handle: core.CoreHandle,
-  caller: Int,
+  caller: eff.ComponentId,
   key: String,
   expected: String,
 ) -> Nil {
@@ -95,7 +103,11 @@ fn assert_string_lookup(
   assert support.decode_string(value) == Ok(expected)
 }
 
-fn assert_unknown(handle: core.CoreHandle, caller: Int, key: String) -> Nil {
+fn assert_unknown(
+  handle: core.CoreHandle,
+  caller: eff.ComponentId,
+  key: String,
+) -> Nil {
   let assert Error(error) = core.lookup(handle, caller, key)
   assert error == protocol.CoreEnvError(protocol.UnknownComponent(caller))
 }
@@ -138,11 +150,11 @@ fn blocking_run(
 }
 
 fn child_provider_schema(
-  report: process.ActorRef(#(String, Int)),
+  report: process.ActorRef(#(String, eff.ComponentId)),
 ) -> eff.ComponentSchema {
   let grand =
     support.provides_schema("grand", [], [#("grand", dynamic.string("g"))])
-  eff.schema("child", [], ["child"], fn() -> eff.Effect {
+  eff.schema("child", fn() -> eff.Effect {
     instantiate_then_provide(
       "grand",
       grand,
@@ -151,11 +163,13 @@ fn child_provider_schema(
       dynamic.string("c"),
     )
   })
+  |> eff.provides(["child"])
+  |> eff.build()
 }
 
 fn parent_gate_effect(
   child: eff.ComponentSchema,
-  report: process.ActorRef(#(String, Int)),
+  report: process.ActorRef(#(String, eff.ComponentId)),
   gate_report: process.ActorRef(process.ActorRef(Nil)),
 ) -> eff.Effect {
   let after_custom =
@@ -179,7 +193,7 @@ fn parent_gate_effect(
 
 fn parent_panic_effect(
   child: eff.ComponentSchema,
-  report: process.ActorRef(#(String, Int)),
+  report: process.ActorRef(#(String, eff.ComponentId)),
   gate_report: process.ActorRef(process.ActorRef(Nil)),
 ) -> eff.Effect {
   let after_custom =
@@ -310,21 +324,24 @@ pub fn parent_abort_retires_subtree_and_dependent_test() -> Nil {
   let report = process.new_ref()
   let gate_report = process.new_ref()
   let observer =
-    eff.schema("observer", ["child", "grand"], [], fn() -> eff.Effect {
+    eff.schema("observer", fn() -> eff.Effect {
       support.custom_then_done_effect(fn() -> Dynamic {
         process.send(events, "observer-started")
         dynamic.nil()
       })
     })
+    |> eff.requires(["child", "grand"])
+    |> eff.build()
   let assert Ok(obs_out) = core.insert(handle, None, observer)
   assert obs_out.errors == []
   let observer_id = obs_out.value
 
   let child = child_provider_schema(report)
   let parent =
-    eff.schema("parent", [], [], fn() -> eff.Effect {
+    eff.schema("parent", fn() -> eff.Effect {
       parent_gate_effect(child, report, gate_report)
     })
+    |> eff.build()
   let done = process.new_ref()
   started_async(handle, parent, done)
 
@@ -364,7 +381,7 @@ pub fn parent_crash_cleans_subtree_and_dependents_test() -> Nil {
   let report = process.new_ref()
   let gate_report = process.new_ref()
   let observer =
-    eff.schema("observer", ["child", "grand"], [], fn() -> eff.Effect {
+    eff.schema("observer", fn() -> eff.Effect {
       support.custom_then_done_effect(fn() -> Dynamic {
         eff.register_undo(fn() -> Nil {
           process.send(events, "observer-undone")
@@ -373,15 +390,18 @@ pub fn parent_crash_cleans_subtree_and_dependents_test() -> Nil {
         dynamic.nil()
       })
     })
+    |> eff.requires(["child", "grand"])
+    |> eff.build()
   let assert Ok(obs_out) = core.insert(handle, None, observer)
   assert obs_out.errors == []
   let observer_id = obs_out.value
 
   let child = child_provider_schema(report)
   let parent =
-    eff.schema("parent", [], [], fn() -> eff.Effect {
+    eff.schema("parent", fn() -> eff.Effect {
       parent_panic_effect(child, report, gate_report)
     })
+    |> eff.build()
   let done = process.new_ref()
   started_async(handle, parent, done)
 
@@ -444,11 +464,12 @@ pub fn child_crash_propagates_to_parent_test() -> Nil {
       panic as "child-boom"
     })
   let child =
-    eff.schema("child", [], [], fn() -> eff.Effect {
+    eff.schema("child", fn() -> eff.Effect {
       eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
         #(eff.Next(eff.RunCustom(child_run)), child_after)
       })
     })
+    |> eff.build()
   let parent_after =
     eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       case last {
@@ -460,15 +481,16 @@ pub fn child_crash_propagates_to_parent_test() -> Nil {
       }
     })
   let parent =
-    eff.schema("parent", [], [], fn() -> eff.Effect {
+    eff.schema("parent", fn() -> eff.Effect {
       eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
         #(eff.Next(eff.Instantiate(child)), parent_after)
       })
     })
+    |> eff.build()
   let done = process.new_ref()
   started_async(handle, parent, done)
 
-  let #(child_id, _) = collect_ids_single(report)
+  let child_id = collect_ids_single(report)
   let assert Ok(gate) = process.receive(child_gate, 5000)
   process.send(gate, Nil)
 
@@ -504,7 +526,7 @@ pub fn child_crash_propagates_to_parent_test() -> Nil {
 
 fn await_removed(
   handle: core.CoreHandle,
-  caller: Int,
+  caller: eff.ComponentId,
   key: String,
 ) -> List(protocol.EnvError) {
   let delay = process.new_ref()
@@ -513,7 +535,7 @@ fn await_removed(
 
 fn await_removed_loop(
   handle: core.CoreHandle,
-  caller: Int,
+  caller: eff.ComponentId,
   key: String,
   delay: process.ActorRef(Nil),
   attempts: Int,
@@ -539,10 +561,12 @@ fn await_removed_loop(
   }
 }
 
-fn collect_ids_single(report: process.ActorRef(#(String, Int))) -> #(Int, Int) {
+fn collect_ids_single(
+  report: process.ActorRef(#(String, eff.ComponentId)),
+) -> eff.ComponentId {
   let pair = receive_report(report)
   assert pair.0 == "child"
-  #(pair.1, 0)
+  pair.1
 }
 
 fn leaf_provider(key: String, value: String) -> eff.ComponentSchema {
@@ -553,7 +577,7 @@ pub fn replace_preserves_parent_and_retires_with_parent_test() -> Nil {
   let assert Ok(handle) = core.start()
   let report = process.new_ref()
   let parent =
-    eff.schema("parent", [], ["parentkey"], fn() -> eff.Effect {
+    eff.schema("parent", fn() -> eff.Effect {
       instantiate_then_provide(
         "child",
         leaf_provider("childkey", "c1"),
@@ -562,10 +586,12 @@ pub fn replace_preserves_parent_and_retires_with_parent_test() -> Nil {
         dynamic.string("p"),
       )
     })
+    |> eff.provides(["parentkey"])
+    |> eff.build()
   let assert Ok(parent_out) = core.insert(handle, None, parent)
   assert parent_out.errors == []
   let parent_id = parent_out.value
-  let #(child_id, _) = collect_ids_single(report)
+  let child_id = collect_ids_single(report)
   assert_string_lookup(handle, child_id, "childkey", "c1")
 
   let assert Ok(replaced) =
@@ -603,16 +629,20 @@ pub fn supervisor_stop_terminates_components_test() -> Nil {
     Ok(#(value, dynamic.string("captured")))
   }
   let provider =
-    eff.schema("provider", [], ["k"], fn() -> eff.Effect {
+    eff.schema("provider", fn() -> eff.Effect {
       support.provide_effect([#("k", dynamic.string("v"))])
     })
-    |> eff.with_operation("k", "capture", capture)
+    |> eff.provides(["k"])
+    |> eff.operation("k", "capture", capture)
+    |> eff.build()
   let assert Ok(provider_out) = core.insert(supervised.core, None, provider)
   assert provider_out.errors == []
   let caller =
-    eff.schema("caller", ["k"], [], fn() -> eff.Effect {
+    eff.schema("caller", fn() -> eff.Effect {
       support.once(eff.Call(key: "k", op: "capture", arg: dynamic.nil()))
     })
+    |> eff.requires(["k"])
+    |> eff.build()
   let assert Ok(caller_out) = core.insert(supervised.core, None, caller)
   assert caller_out.errors == []
   let assert Ok(provider_pid) = process.receive(observed, 3000)

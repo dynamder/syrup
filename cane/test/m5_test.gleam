@@ -1,9 +1,12 @@
-import cane/binding.{type KeySchema, type Value, default_namespace, key_schema}
 import cane/core
 import cane/effect as eff
 import cane/env
 import cane/protocol
 import cane/runtime/process
+import cane/symbol_table.{
+  type Key, type KeySchema, type Namespace, type Value, default_namespace,
+  key_schema, named_namespace, namespace_label,
+}
 import gleam/dict
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -26,28 +29,32 @@ fn int_decoder(data: dynamic.Dynamic) -> Result(Int, String) {
 }
 
 fn provider_schema(schema: KeySchema, value: a) -> eff.ComponentSchema {
-  eff.schema_for(
-    schema,
-    "provider-" <> schema.namespace <> "-" <> schema.name,
-    [],
+  eff.schema(
+    "provider-" <> namespace_label(schema.namespace) <> "-" <> schema.name,
     fn() -> eff.Effect {
       eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
         #(eff.Next(eff.provide(schema, value)), support.done())
       })
     },
   )
+  |> eff.in_namespace(schema.namespace)
+  |> eff.provides([schema.name])
+  |> eff.build()
 }
 
 fn dependent_schema(
-  namespace: String,
-  deps: List(String),
+  namespace: Namespace,
+  deps: List(Key),
 ) -> eff.ComponentSchema {
-  eff.schema_in(namespace, "dependent", deps, [], support.done)
+  eff.schema("dependent", support.done)
+  |> eff.in_namespace(namespace)
+  |> eff.requires(deps)
+  |> eff.build()
 }
 
 fn lookup_text(
   handle: core.CoreHandle,
-  caller: Int,
+  caller: eff.ComponentId,
   key_name: String,
   decoder: fn(Value) -> Result(String, String),
 ) -> String {
@@ -79,12 +86,15 @@ fn service_schema(
   value: String,
   report: process.ActorRef(String),
 ) -> eff.ComponentSchema {
-  eff.schema_for(schema, "service-" <> value, [], fn() -> eff.Effect {
+  eff.schema("service-" <> value, fn() -> eff.Effect {
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       #(eff.Next(eff.provide(schema, value)), support.done())
     })
   })
-  |> eff.with_operation(schema.name, "get", read_handler(report, value))
+  |> eff.in_namespace(schema.namespace)
+  |> eff.provides([schema.name])
+  |> eff.operation(schema.name, "get", read_handler(report, value))
+  |> eff.build()
 }
 
 fn observer_schema(
@@ -98,16 +108,21 @@ fn observer_schema(
         Error(_) -> #(eff.Abort, support.done())
       }
     })
-  eff.schema_for(observed, "observer", [service.name], fn() -> eff.Effect {
+  eff.schema("observer", fn() -> eff.Effect {
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       #(eff.Next(eff.Call(service.name, "get", dynamic.nil())), after)
     })
   })
+  |> eff.in_namespace(observed.namespace)
+  |> eff.requires([service.name])
+  |> eff.provides([observed.name])
+  |> eff.build()
 }
 
 pub fn typed_contract_roundtrip_and_outcome_decode_test() -> Nil {
-  let limit = key_schema("metrics", "limit", ["read", "write"])
-  assert limit.namespace == "metrics"
+  let assert Ok(metrics) = named_namespace("metrics")
+  let assert Ok(limit) = key_schema(metrics, "limit", ["read", "write"])
+  assert namespace_label(limit.namespace) == "metrics"
   assert limit.name == "limit"
   assert limit.ops == ["read", "write"]
   case eff.provide(limit, 42) {
@@ -117,27 +132,32 @@ pub fn typed_contract_roundtrip_and_outcome_decode_test() -> Nil {
       assert eff.decode_outcome(int_decoder, eff.Value(encoded)) == Ok(42)
       assert eff.decode_outcome(int_decoder, eff.Custom(encoded))
         == Error("custom feedback is not a key value")
-      assert eff.decode_outcome(int_decoder, eff.Component(7))
+      let assert Ok(seven) = eff.component_id_from_int(7)
+      assert eff.decode_outcome(int_decoder, eff.Component(seven))
         == Error("component feedback is not a key value")
       assert eff.decode_outcome(int_decoder, eff.Nothing)
         == Error("missing effect feedback")
     }
     _ -> panic as "expected provide action"
   }
-  let fallback = key_schema(default_namespace, "limit", [])
-  assert fallback.namespace == default_namespace
+  let assert Ok(fallback) = key_schema(default_namespace(), "limit", [])
+  assert fallback.namespace == default_namespace()
   assert int_decoder(dynamic.string("not-int")) == Error("expected int")
 }
 
 pub fn contract_schema_scopes_namespace_and_provides_test() -> Nil {
-  let limit = key_schema("metrics", "limit", ["read"])
+  let assert Ok(metrics) = named_namespace("metrics")
+  let assert Ok(limit) = key_schema(metrics, "limit", ["read"])
   let provider =
-    eff.schema_for(limit, "limits", [], fn() -> eff.Effect {
+    eff.schema("limits", fn() -> eff.Effect {
       eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
         #(eff.Next(eff.provide(limit, 7)), support.done())
       })
     })
-  assert provider.namespace == "metrics"
+    |> eff.in_namespace(limit.namespace)
+    |> eff.provides([limit.name])
+    |> eff.build()
+  assert namespace_label(provider.namespace) == "metrics"
   assert provider.provides == ["limit"]
   let assert Ok(runtime) = core.start()
   let assert Ok(out) = core.insert(runtime, None, provider)
@@ -148,13 +168,15 @@ pub fn contract_schema_scopes_namespace_and_provides_test() -> Nil {
   let assert Some(value) = found.value
   assert int_decoder(value) == Ok(7)
 
-  let default_limit = key_schema(default_namespace, "limit", [])
+  let assert Ok(default_limit) = key_schema(default_namespace(), "limit", [])
   let default_provider =
-    eff.schema_for(default_limit, "default-limits", [], fn() -> eff.Effect {
+    eff.schema("default-limits", fn() -> eff.Effect {
       eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
         #(eff.Next(eff.provide(default_limit, 9)), support.done())
       })
     })
+    |> eff.provides([default_limit.name])
+    |> eff.build()
   let assert Ok(default_out) = core.insert(runtime, None, default_provider)
   assert default_out.errors == []
   let assert Ok(default_found) =
@@ -171,8 +193,18 @@ pub fn namespace_env_partition_test() -> Nil {
   let env0 = env.new()
   let handle_a = process.new_ref()
   let handle_b = process.new_ref()
-  let schema_a = eff.schema_in("tenant-a", "a", [], ["k"], support.done)
-  let schema_b = eff.schema_in("tenant-b", "b", [], ["k"], support.done)
+  let assert Ok(tenant_a) = named_namespace("tenant-a")
+  let assert Ok(tenant_b) = named_namespace("tenant-b")
+  let schema_a =
+    eff.schema("a", support.done)
+    |> eff.in_namespace(tenant_a)
+    |> eff.provides(["k"])
+    |> eff.build()
+  let schema_b =
+    eff.schema("b", support.done)
+    |> eff.in_namespace(tenant_b)
+    |> eff.provides(["k"])
+    |> eff.build()
   let #(env1, id_a) = env.add_component(env0, None, schema_a, handle_a)
   let #(env2, id_b) = env.add_component(env1, None, schema_b, handle_b)
   let #(env3, actions) = env.plan(env2)
@@ -186,13 +218,13 @@ pub fn namespace_env_partition_test() -> Nil {
   assert list.length(starts) == 2
   let env4 = env.activate(env3, id_a, ["k"])
   let env5 = env.activate(env4, id_b, ["k"])
-  assert env.is_published_provider_in(env5, "tenant-a", "k", id_a)
-  assert env.is_published_provider_in(env5, "tenant-b", "k", id_b)
-  assert !env.is_published_provider_in(env5, "tenant-b", "k", id_a)
-  assert !env.is_published_provider_in(env5, "tenant-a", "k", id_b)
-  assert !env.is_published_provider_in(env5, default_namespace, "k", id_a)
+  assert env.is_published_provider_in(env5, tenant_a, "k", id_a)
+  assert env.is_published_provider_in(env5, tenant_b, "k", id_b)
+  assert !env.is_published_provider_in(env5, tenant_b, "k", id_a)
+  assert !env.is_published_provider_in(env5, tenant_a, "k", id_b)
+  assert !env.is_published_provider_in(env5, default_namespace(), "k", id_a)
   let dep_handle = process.new_ref()
-  let dep_schema = dependent_schema("tenant-b", ["k"])
+  let dep_schema = dependent_schema(tenant_b, ["k"])
   let #(env6, dep_id) = env.add_component(env5, None, dep_schema, dep_handle)
   let assert Ok(view) = env.target_view(env6, dep_id)
   assert view == dict.from_list([#("k", id_b)])
@@ -200,8 +232,10 @@ pub fn namespace_env_partition_test() -> Nil {
 
 pub fn namespace_isolation_core_test() -> Nil {
   let assert Ok(runtime) = core.start()
-  let contract_a = key_schema("tenant-a", "db", [])
-  let contract_b = key_schema("tenant-b", "db", [])
+  let assert Ok(tenant_a) = named_namespace("tenant-a")
+  let assert Ok(tenant_b) = named_namespace("tenant-b")
+  let assert Ok(contract_a) = key_schema(tenant_a, "db", [])
+  let assert Ok(contract_b) = key_schema(tenant_b, "db", [])
   let assert Ok(out_a) =
     core.insert(runtime, None, provider_schema(contract_a, "A"))
   assert out_a.errors == []
@@ -222,11 +256,11 @@ pub fn namespace_isolation_core_test() -> Nil {
   assert lookup_text(runtime, id_b, "db", string_decoder) == "B"
 
   let assert Ok(dep_a_out) =
-    core.insert(runtime, None, dependent_schema("tenant-a", ["db"]))
+    core.insert(runtime, None, dependent_schema(tenant_a, ["db"]))
   assert dep_a_out.errors == []
   let dep_a_id = dep_a_out.value
   let assert Ok(dep_b_out) =
-    core.insert(runtime, None, dependent_schema("tenant-b", ["db"]))
+    core.insert(runtime, None, dependent_schema(tenant_b, ["db"]))
   assert dep_b_out.errors == []
   let dep_b_id = dep_b_out.value
   assert lookup_text(runtime, dep_a_id, "db", string_decoder) == "A"
@@ -246,8 +280,8 @@ pub fn namespace_isolation_core_test() -> Nil {
 pub fn replace_reactivates_dependent_with_new_value_test() -> Nil {
   let assert Ok(runtime) = core.start()
   let reads = process.new_ref()
-  let backend = key_schema(default_namespace, "backend", ["get"])
-  let observed = key_schema(default_namespace, "backend_seen", [])
+  let assert Ok(backend) = key_schema(default_namespace(), "backend", ["get"])
+  let assert Ok(observed) = key_schema(default_namespace(), "backend_seen", [])
   let assert Ok(provider_out) =
     core.insert(runtime, None, service_schema(backend, "v1", reads))
   assert provider_out.errors == []

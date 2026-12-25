@@ -1,9 +1,9 @@
-import cane/binding.{type Value}
 import cane/core
 import cane/effect as eff
 import cane/protocol
 import cane/runtime/process
 import cane/supervisor
+import cane/symbol_table.{type Value}
 import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -45,21 +45,23 @@ fn panic_handler(
 }
 
 fn with_db_operations(
-  schema: eff.ComponentSchema,
+  builder: eff.SchemaBuilder,
   key: String,
-) -> eff.ComponentSchema {
-  schema
-  |> eff.with_operation(key, "set", set_handler)
-  |> eff.with_operation(key, "same", same_handler)
-  |> eff.with_operation(key, "fail", fail_handler)
-  |> eff.with_operation(key, "panic", panic_handler)
+) -> eff.SchemaBuilder {
+  builder
+  |> eff.operation(key, "set", set_handler)
+  |> eff.operation(key, "same", same_handler)
+  |> eff.operation(key, "fail", fail_handler)
+  |> eff.operation(key, "panic", panic_handler)
 }
 
 fn provider_schema(key: String, initial: String) -> eff.ComponentSchema {
-  eff.schema("db", [], [key], fn() -> eff.Effect {
+  eff.schema("db", fn() -> eff.Effect {
     support.provide_effect([#(key, dynamic.string(initial))])
   })
+  |> eff.provides([key])
   |> with_db_operations(key)
+  |> eff.build()
 }
 
 fn call_once(key: String, op: String, arg: Dynamic) -> eff.Effect {
@@ -111,9 +113,12 @@ pub fn call_updates_provider_table_and_feeds_outcome_test() -> Nil {
   let observer_id = observer_out.value
 
   let caller_schema =
-    eff.schema("caller", ["db"], ["seen"], fn() -> eff.Effect {
+    eff.schema("caller", fn() -> eff.Effect {
       call_record_outcome("db", "set", dynamic.string("v1"), "seen")
     })
+    |> eff.requires(["db"])
+    |> eff.provides(["seen"])
+    |> eff.build()
   let assert Ok(caller_out) = core.insert(core_handle, None, caller_schema)
   assert caller_out.errors == []
   let caller_id = caller_out.value
@@ -129,9 +134,12 @@ pub fn call_updates_provider_table_and_feeds_outcome_test() -> Nil {
   assert support.decode_string(outcome_value) == Ok("set")
 
   let logical_schema =
-    eff.schema("logical", ["db"], ["log"], fn() -> eff.Effect {
+    eff.schema("logical", fn() -> eff.Effect {
       call_record_outcome("db", "same", dynamic.string("x"), "log")
     })
+    |> eff.requires(["db"])
+    |> eff.provides(["log"])
+    |> eff.build()
   let assert Ok(logical_out) = core.insert(core_handle, None, logical_schema)
   assert logical_out.errors == []
   let logical_id = logical_out.value
@@ -146,10 +154,12 @@ pub fn call_updates_provider_table_and_feeds_outcome_test() -> Nil {
 pub fn own_key_call_updates_local_table_test() -> Nil {
   let assert Ok(core_handle) = core.start()
   let schema =
-    eff.schema("self", [], ["k"], fn() -> eff.Effect {
+    eff.schema("self", fn() -> eff.Effect {
       provide_then_call("k", dynamic.string("v0"), "set", dynamic.string("v1"))
     })
+    |> eff.provides(["k"])
     |> with_db_operations("k")
+    |> eff.build()
   let assert Ok(out) = core.insert(core_handle, None, schema)
   assert out.errors == []
   let id = out.value
@@ -164,9 +174,11 @@ pub fn handler_error_unloads_caller_and_reports_error_test() -> Nil {
     core.insert(core_handle, None, provider_schema("db", "v0"))
   let provider_id = provider_out.value
   let caller_schema =
-    eff.schema("bad", ["db"], [], fn() -> eff.Effect {
+    eff.schema("bad", fn() -> eff.Effect {
       call_once("db", "fail", dynamic.string("x"))
     })
+    |> eff.requires(["db"])
+    |> eff.build()
   let assert Ok(caller_out) = core.insert(core_handle, None, caller_schema)
   assert caller_out.errors
     == [
@@ -183,16 +195,20 @@ pub fn handler_error_unloads_caller_and_reports_error_test() -> Nil {
 pub fn infrastructure_errors_unload_caller_and_report_test() -> Nil {
   let assert Ok(core_handle) = core.start()
   let no_handler =
-    eff.schema("plain", [], ["db"], fn() -> eff.Effect {
+    eff.schema("plain", fn() -> eff.Effect {
       support.provide_effect([#("db", dynamic.string("v0"))])
     })
+    |> eff.provides(["db"])
+    |> eff.build()
   let assert Ok(plain_out) = core.insert(core_handle, None, no_handler)
   assert plain_out.errors == []
   let plain_id = plain_out.value
   let caller_schema =
-    eff.schema("caller", ["db"], [], fn() -> eff.Effect {
+    eff.schema("caller", fn() -> eff.Effect {
       call_once("db", "set", dynamic.string("v1"))
     })
+    |> eff.requires(["db"])
+    |> eff.build()
   let assert Ok(caller_out) = core.insert(core_handle, None, caller_schema)
   assert caller_out.errors
     == [
@@ -200,9 +216,10 @@ pub fn infrastructure_errors_unload_caller_and_report_test() -> Nil {
     ]
 
   let missing_schema =
-    eff.schema("missing", [], [], fn() -> eff.Effect {
+    eff.schema("missing", fn() -> eff.Effect {
       call_once("absent", "set", dynamic.string("x"))
     })
+    |> eff.build()
   let assert Ok(missing_out) = core.insert(core_handle, None, missing_schema)
   assert missing_out.errors
     == [
@@ -219,9 +236,11 @@ pub fn foreign_restore_on_retire_restores_provider_value_test() -> Nil {
     core.insert(core_handle, None, provider_schema("db", "v0"))
   assert provider_out.errors == []
   let caller_schema =
-    eff.schema("caller", ["db"], [], fn() -> eff.Effect {
+    eff.schema("caller", fn() -> eff.Effect {
       call_once("db", "set", dynamic.string("v1"))
     })
+    |> eff.requires(["db"])
+    |> eff.build()
   let assert Ok(caller_out) = core.insert(core_handle, None, caller_schema)
   assert caller_out.errors == []
   let caller_id = caller_out.value
@@ -248,9 +267,11 @@ pub fn provider_crash_converges_and_core_stays_usable_test() -> Nil {
     core.insert(core_handle, None, provider_schema("db", "v0"))
   let provider_id = provider_out.value
   let caller_schema =
-    eff.schema("caller", ["db"], [], fn() -> eff.Effect {
+    eff.schema("caller", fn() -> eff.Effect {
       call_once("db", "panic", dynamic.string("x"))
     })
+    |> eff.requires(["db"])
+    |> eff.build()
   let assert Ok(caller_out) = core.insert(core_handle, None, caller_schema)
   let caller_id = caller_out.value
   assert list.any(caller_out.errors, fn(error: protocol.EnvError) -> Bool {
@@ -276,9 +297,11 @@ pub fn provider_crash_converges_and_core_stays_usable_test() -> Nil {
   assert settled.errors == []
 
   let other_schema =
-    eff.schema("other", [], ["other"], fn() -> eff.Effect {
+    eff.schema("other", fn() -> eff.Effect {
       support.provide_effect([#("other", dynamic.string("ok"))])
     })
+    |> eff.provides(["other"])
+    |> eff.build()
   let assert Ok(other_out) = core.insert(core_handle, None, other_schema)
   assert other_out.errors == []
   let assert Ok(other_lookup) =
@@ -290,11 +313,12 @@ pub fn provider_crash_converges_and_core_stays_usable_test() -> Nil {
 pub fn effect_panic_surfaces_as_crash_and_converges_test() -> Nil {
   let assert Ok(core_handle) = core.start()
   let exploding =
-    eff.schema("exploding", [], [], fn() -> eff.Effect {
+    eff.schema("exploding", fn() -> eff.Effect {
       eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
         panic as "effect-boom"
       })
     })
+    |> eff.build()
   let assert Ok(out) = core.insert(core_handle, None, exploding)
   let crashed_id = out.value
   assert list.any(out.errors, fn(error: protocol.EnvError) -> Bool {
@@ -325,16 +349,20 @@ pub fn crashed_provider_foreign_undo_reports_missing_test() -> Nil {
     core.insert(core_handle, None, provider_schema("db", "v0"))
   let provider_id = provider_out.value
   let holder_schema =
-    eff.schema("holder", ["db"], [], fn() -> eff.Effect {
+    eff.schema("holder", fn() -> eff.Effect {
       call_once("db", "set", dynamic.string("v1"))
     })
+    |> eff.requires(["db"])
+    |> eff.build()
   let assert Ok(holder_out) = core.insert(core_handle, None, holder_schema)
   assert holder_out.errors == []
   let holder_id = holder_out.value
   let trigger_schema =
-    eff.schema("trigger", ["db"], [], fn() -> eff.Effect {
+    eff.schema("trigger", fn() -> eff.Effect {
       call_once("db", "panic", dynamic.string("x"))
     })
+    |> eff.requires(["db"])
+    |> eff.build()
   let assert Ok(trigger_out) = core.insert(core_handle, None, trigger_schema)
   let trigger_id = trigger_out.value
   let assert Ok(settled) = core.settle(core_handle)
@@ -398,10 +426,12 @@ pub fn call_timeout_kills_provider_and_discards_late_write_test() -> Nil {
     Ok(#(dynamic.string("v1"), dynamic.string("late-outcome")))
   }
   let provider =
-    eff.schema("db", [], ["db"], fn() -> eff.Effect {
+    eff.schema("db", fn() -> eff.Effect {
       support.provide_effect([#("db", dynamic.string("v0"))])
     })
-    |> eff.with_operation("db", "block", blocking)
+    |> eff.provides(["db"])
+    |> eff.operation("db", "block", blocking)
+    |> eff.build()
   let assert Ok(provider_out) = core.insert(core_handle, None, provider)
   assert provider_out.errors == []
   let provider_id = provider_out.value
@@ -410,9 +440,11 @@ pub fn call_timeout_kills_provider_and_discards_late_write_test() -> Nil {
   assert observer_out.errors == []
   let observer_id = observer_out.value
   let caller =
-    eff.schema("caller", ["db"], [], fn() -> eff.Effect {
+    eff.schema("caller", fn() -> eff.Effect {
       call_once("db", "block", dynamic.string("x"))
     })
+    |> eff.requires(["db"])
+    |> eff.build()
   let assert Ok(caller_out) = core.insert(core_handle, None, caller)
   let caller_id = caller_out.value
   assert list.any(caller_out.errors, fn(error: protocol.EnvError) -> Bool {
@@ -459,7 +491,10 @@ pub fn call_timeout_kills_provider_and_discards_late_write_test() -> Nil {
   assert support.decode_string(value) == Ok("fresh")
 }
 
-fn has_component_crash(errors: List(protocol.EnvError), id: Int) -> Bool {
+fn has_component_crash(
+  errors: List(protocol.EnvError),
+  id: eff.ComponentId,
+) -> Bool {
   list.any(errors, fn(error: protocol.EnvError) -> Bool {
     case error {
       protocol.ComponentCrashed(crashed, _) -> crashed == id
@@ -471,7 +506,7 @@ fn has_component_crash(errors: List(protocol.EnvError), id: Int) -> Bool {
 fn await_crash_errors(
   handle: core.CoreHandle,
   errors: List(protocol.EnvError),
-  provider_id: Int,
+  provider_id: eff.ComponentId,
   attempts: Int,
 ) -> List(protocol.EnvError) {
   case has_component_crash(errors, provider_id) || attempts <= 0 {

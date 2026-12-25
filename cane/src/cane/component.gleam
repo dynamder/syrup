@@ -2,7 +2,6 @@
 //// undo stack, and dependency providers. Core coordinates it through async
 //// messages.
 
-import cane/binding.{type Key, type Value}
 import cane/effect.{type ComponentId, type OperationHandler} as eff
 import cane/protocol.{
   type CoreError, type EnvError, CallFailed, CallProviderMissing,
@@ -12,6 +11,9 @@ import cane/protocol.{
 }
 import cane/runtime/actor as rt
 import cane/runtime/process
+import cane/symbol_table.{
+  type Bindings, type DependencyProviders, type Key, type Value,
+}
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/list
@@ -36,8 +38,8 @@ type ActorState {
     core: process.ActorRef(protocol.CoreMessage),
     subject: process.ActorRef(protocol.ComponentMessage),
     stopping: Bool,
-    own_bindings: Dict(Key, Value),
-    dependency_providers: Dict(Key, ComponentId),
+    own_bindings: Bindings,
+    dependency_providers: DependencyProviders(ComponentId),
     undo: List(eff.Undo),
     phase: Phase,
   )
@@ -150,7 +152,7 @@ fn check_dependency_providers(state: ActorState) -> Result(Bool, String) {
     process.safe_call(
       state.core,
       protocol.request_timeout_ms,
-      fn(reply: process.ActorRef(Result(Dict(Key, ComponentId), Nil))) -> protocol.CoreMessage {
+      fn(reply: process.ActorRef(Result(DependencyProviders(ComponentId), Nil))) -> protocol.CoreMessage {
         protocol.CheckView(reply, state.id)
       },
     )
@@ -331,17 +333,17 @@ fn invoke_operation(
   key: Key,
   op: String,
   arg: Dynamic,
-) -> Result(#(Dict(Key, Value), Option(Value), Value), String) {
+) -> Result(#(Bindings, Option(Value), Value), String) {
   invoke_handler(state.own_bindings, state.schema.operations, key, op, arg)
 }
 
 fn invoke_handler(
-  bindings: Dict(Key, Value),
+  bindings: Bindings,
   operations: Dict(Key, Dict(String, OperationHandler)),
   key: Key,
   op: String,
   arg: Dynamic,
-) -> Result(#(Dict(Key, Value), Option(Value), Value), String) {
+) -> Result(#(Bindings, Option(Value), Value), String) {
   case dict.get(operations, key) {
     Error(_) -> Error("operation handler missing")
     Ok(key_operations) ->
@@ -619,11 +621,7 @@ fn apply_undo(
   }
 }
 
-fn restore(
-  bindings: Dict(Key, Value),
-  key: Key,
-  previous: Option(Value),
-) -> Dict(Key, Value) {
+fn restore(bindings: Bindings, key: Key, previous: Option(Value)) -> Bindings {
   case previous {
     Some(value) -> dict.insert(bindings, key, value)
     None -> dict.delete(bindings, key)

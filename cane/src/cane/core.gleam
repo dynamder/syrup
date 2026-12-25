@@ -1,7 +1,6 @@
 //// Core orchestrator actor owning EnvState, registry, claims, dependency
 //// resolution, and scheduling; it never stores binding values.
 
-import cane/binding.{type Key, type Value}
 import cane/component
 import cane/effect.{type ComponentId, type ComponentSchema}
 import cane/env
@@ -12,6 +11,7 @@ import cane/protocol.{
 }
 import cane/runtime/actor as rt
 import cane/runtime/process
+import cane/symbol_table.{type Key, type Value}
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -122,7 +122,7 @@ fn call(
 
 pub fn insert(
   core: CoreHandle,
-  parent: Option(Int),
+  parent: Option(ComponentId),
   schema: ComponentSchema,
 ) -> Result(Outcome(ComponentId), CoreError) {
   call(
@@ -133,7 +133,10 @@ pub fn insert(
   )
 }
 
-pub fn retire(core: CoreHandle, id: Int) -> Result(Outcome(Nil), CoreError) {
+pub fn retire(
+  core: CoreHandle,
+  id: ComponentId,
+) -> Result(Outcome(Nil), CoreError) {
   call(
     core,
     fn(reply: process.ActorRef(Result(Outcome(Nil), CoreError))) -> protocol.CoreMessage {
@@ -150,7 +153,7 @@ pub fn retire(core: CoreHandle, id: Int) -> Result(Outcome(Nil), CoreError) {
 /// provider becomes active.
 pub fn replace(
   core: CoreHandle,
-  old_id: Int,
+  old_id: ComponentId,
   schema: ComponentSchema,
 ) -> Result(Outcome(ComponentId), CoreError) {
   case parent_of(core, old_id) {
@@ -173,7 +176,7 @@ pub fn replace(
 
 fn parent_of(
   core: CoreHandle,
-  id: Int,
+  id: ComponentId,
 ) -> Result(Option(ComponentId), CoreError) {
   call(
     core,
@@ -185,7 +188,7 @@ fn parent_of(
 
 pub fn lookup(
   core: CoreHandle,
-  caller: Int,
+  caller: ComponentId,
   key: String,
 ) -> Result(Outcome(Option(Value)), CoreError) {
   call(

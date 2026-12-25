@@ -1,15 +1,37 @@
 //// Effect protocol, feedback, undo, schemas, and typed key helpers.
 
-import cane/binding.{
+import cane/runtime/process
+import cane/symbol_table.{
   type Key, type KeySchema, type Namespace, type Value, default_namespace,
 }
-import cane/runtime/process
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/option.{type Option}
 
-pub type ComponentId =
-  Int
+pub opaque type ComponentId {
+  ComponentId(Int)
+}
+
+pub fn initial_component_id() -> ComponentId {
+  ComponentId(1)
+}
+
+pub fn component_id_from_int(value: Int) -> Result(ComponentId, String) {
+  case value > 0 {
+    True -> Ok(ComponentId(value))
+    False -> Error("component id must be positive")
+  }
+}
+
+pub fn component_id_to_int(id: ComponentId) -> Int {
+  let ComponentId(value) = id
+  value
+}
+
+pub fn component_id_successor(id: ComponentId) -> ComponentId {
+  let ComponentId(value) = id
+  ComponentId(value + 1)
+}
 
 pub type Custom =
   fn() -> Dynamic
@@ -59,59 +81,64 @@ pub type ComponentSchema {
 pub type OperationHandler =
   fn(Dynamic, Option(Value)) -> Result(#(Value, Dynamic), String)
 
-pub fn schema(
-  name: String,
-  deps: List(Key),
-  provides: List(Key),
-  effect: fn() -> Effect,
-) -> ComponentSchema {
-  schema_in(default_namespace, name, deps, provides, effect)
+/// Fluent builder for `ComponentSchema`. Defaults to the default namespace
+/// with no deps, provides, or operations.
+pub opaque type SchemaBuilder {
+  SchemaBuilder(schema: ComponentSchema)
 }
 
-/// Builds a schema whose deps, provides, and operations resolve only within
-/// `namespace`.
-pub fn schema_in(
-  namespace: Namespace,
-  name: String,
-  deps: List(Key),
-  provides: List(Key),
-  effect: fn() -> Effect,
-) -> ComponentSchema {
-  ComponentSchema(
-    namespace:,
-    name:,
-    deps:,
-    provides:,
-    effect:,
+pub fn schema(name: String, effect: fn() -> Effect) -> SchemaBuilder {
+  SchemaBuilder(ComponentSchema(
+    namespace: default_namespace(),
+    name: name,
+    deps: [],
+    provides: [],
+    effect: effect,
     operations: dict.new(),
-  )
+  ))
 }
 
-/// Builds a schema in `key_schema.namespace` providing `key_schema.name`.
-pub fn schema_for(
-  key_schema: KeySchema,
-  name: String,
-  deps: List(Key),
-  effect: fn() -> Effect,
-) -> ComponentSchema {
-  schema_in(key_schema.namespace, name, deps, [key_schema.name], effect)
+pub fn in_namespace(
+  builder: SchemaBuilder,
+  namespace: Namespace,
+) -> SchemaBuilder {
+  let SchemaBuilder(schema) = builder
+  SchemaBuilder(ComponentSchema(..schema, namespace: namespace))
+}
+
+pub fn requires(builder: SchemaBuilder, deps: List(Key)) -> SchemaBuilder {
+  let SchemaBuilder(schema) = builder
+  SchemaBuilder(ComponentSchema(..schema, deps: deps))
+}
+
+pub fn provides(builder: SchemaBuilder, keys: List(Key)) -> SchemaBuilder {
+  let SchemaBuilder(schema) = builder
+  SchemaBuilder(ComponentSchema(..schema, provides: keys))
 }
 
 /// Registers `handler` for `key`'s `op`; each operation has its own handler.
-pub fn with_operation(
-  schema: ComponentSchema,
+pub fn operation(
+  builder: SchemaBuilder,
   key: Key,
   op: String,
   handler: OperationHandler,
-) -> ComponentSchema {
+) -> SchemaBuilder {
+  let SchemaBuilder(schema) = builder
   let key_operations = case dict.get(schema.operations, key) {
     Ok(operations) -> dict.insert(operations, op, handler)
     Error(_) -> dict.insert(dict.new(), op, handler)
   }
-  ComponentSchema(
-    ..schema,
-    operations: dict.insert(schema.operations, key, key_operations),
+  SchemaBuilder(
+    ComponentSchema(
+      ..schema,
+      operations: dict.insert(schema.operations, key, key_operations),
+    ),
   )
+}
+
+pub fn build(builder: SchemaBuilder) -> ComponentSchema {
+  let SchemaBuilder(schema) = builder
+  schema
 }
 
 pub fn advance(

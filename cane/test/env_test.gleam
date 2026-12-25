@@ -1,8 +1,12 @@
-import cane/binding.{default_namespace}
 import cane/core
+import cane/effect.{
+  type ComponentId, component_id_from_int, component_id_successor,
+  initial_component_id,
+}
 import cane/env
 import cane/protocol
 import cane/runtime/process
+import cane/symbol_table.{type DependencyProviders, default_namespace}
 import gleam/dict
 import gleam/dynamic
 import gleam/list
@@ -130,11 +134,11 @@ pub fn published_provider_tracks_active_provider_test() -> Nil {
       provider_handle,
     )
   let #(env2, _) = env.plan(env1)
-  assert !env.is_published_provider_in(env2, default_namespace, "k", provider)
+  assert !env.is_published_provider_in(env2, default_namespace(), "k", provider)
   let env3 = env.activate(env2, provider, ["k"])
-  assert env.is_published_provider_in(env3, default_namespace, "k", provider)
+  assert env.is_published_provider_in(env3, default_namespace(), "k", provider)
   let env4 = env.enter_unloading(env3, provider, False)
-  assert !env.is_published_provider_in(env4, default_namespace, "k", provider)
+  assert !env.is_published_provider_in(env4, default_namespace(), "k", provider)
 
   let #(env5, replacement) =
     env.add_component(
@@ -145,25 +149,33 @@ pub fn published_provider_tracks_active_provider_test() -> Nil {
     )
   assert !env.is_published_provider_in(
     env5,
-    default_namespace,
+    default_namespace(),
     "k",
     replacement,
   )
   let env6 = env.activate(env5, replacement, ["k"])
-  assert env.is_published_provider_in(env6, default_namespace, "k", replacement)
-  assert !env.is_published_provider_in(env6, default_namespace, "k", provider)
+  assert env.is_published_provider_in(
+    env6,
+    default_namespace(),
+    "k",
+    replacement,
+  )
+  assert !env.is_published_provider_in(env6, default_namespace(), "k", provider)
 }
 
 pub fn lookup_invalidation_only_touches_involved_components_test() -> Nil {
-  assert !env.lookup_touched(3, 1, Some(2))
-  assert env.lookup_touched(2, 1, Some(2))
-  assert env.lookup_touched(1, 1, Some(2))
-  assert env.lookup_touched(1, 1, None)
-  assert !env.lookup_touched(2, 1, None)
+  let id1 = initial_component_id()
+  let id2 = component_id_successor(id1)
+  let id3 = component_id_successor(id2)
+  assert !env.lookup_touched(id3, id1, Some(id2))
+  assert env.lookup_touched(id2, id1, Some(id2))
+  assert env.lookup_touched(id1, id1, Some(id2))
+  assert env.lookup_touched(id1, id1, None)
+  assert !env.lookup_touched(id2, id1, None)
 }
 
 pub fn retired_active_provider_is_not_published_test() -> Result(
-  dict.Dict(String, Int),
+  DependencyProviders(ComponentId),
   Nil,
 ) {
   let env0 = env.new()
@@ -177,9 +189,9 @@ pub fn retired_active_provider_is_not_published_test() -> Result(
     )
   let #(env2, _) = env.plan(env1)
   let env3 = env.activate(env2, provider, ["k"])
-  assert env.is_published_provider_in(env3, default_namespace, "k", provider)
+  assert env.is_published_provider_in(env3, default_namespace(), "k", provider)
   let assert Ok(env4) = env.mark_retired(env3, provider)
-  assert !env.is_published_provider_in(env4, default_namespace, "k", provider)
+  assert !env.is_published_provider_in(env4, default_namespace(), "k", provider)
 
   let dependent_handle = process.new_ref()
   let #(env5, dependent) =
@@ -195,8 +207,10 @@ pub fn retired_active_provider_is_not_published_test() -> Result(
 pub fn instantiate_parent_requires_serving_state_test() -> Nil {
   let env0 = env.new()
   let handle = process.new_ref()
-  let assert Error(protocol.InstantiateFailed(9, None, _)) =
-    env.validate_instantiate_parent(env0, 9)
+  let assert Ok(missing_parent) = component_id_from_int(9)
+  let assert Error(protocol.InstantiateFailed(rejected, None, _)) =
+    env.validate_instantiate_parent(env0, missing_parent)
+  assert rejected == missing_parent
   let #(env1, id) =
     env.add_component(env0, None, support.schema_done("parent", [], []), handle)
   let assert Error(protocol.InstantiateFailed(rejected_parent, None, _)) =

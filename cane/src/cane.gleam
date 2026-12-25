@@ -1,5 +1,5 @@
 //// Cane component runtime: layered lifecycle state machine and distributed
-//// binding table. Use the submodules for schema, effect, and environment APIs.
+//// symbol table. Use the submodules for schema, effect, and environment APIs.
 
 import cane/core
 import cane/supervisor as sup

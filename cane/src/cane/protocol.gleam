@@ -1,9 +1,8 @@
 //// Actor message protocol and cross-layer result/error vocabulary.
 
-import cane/binding.{type Key, type Value}
 import cane/effect.{type ComponentId, type ComponentSchema}
 import cane/runtime/process
-import gleam/dict.{type Dict}
+import cane/symbol_table.{type DependencyProviders, type Key, type Value}
 import gleam/option.{type Option}
 
 pub const request_timeout_ms = 5000
@@ -71,7 +70,7 @@ pub type CoreMessage {
   )
   Settle(reply: process.ActorRef(Result(Outcome(EnvState), CoreError)))
   CheckView(
-    reply: process.ActorRef(Result(Dict(Key, ComponentId), Nil)),
+    reply: process.ActorRef(Result(DependencyProviders(ComponentId), Nil)),
     id: ComponentId,
   )
   GetProviderHandle(
@@ -97,7 +96,7 @@ pub type ComponentEvent {
 }
 
 pub type ComponentMessage {
-  StartLoad(dependency_providers: Dict(Key, ComponentId))
+  StartLoad(dependency_providers: DependencyProviders(ComponentId))
   BeginStop
   ContinueUnload
   ResolveKey(key: Key)

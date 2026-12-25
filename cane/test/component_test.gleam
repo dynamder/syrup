@@ -3,11 +3,17 @@ import cane/effect as eff
 import cane/protocol
 import cane/runtime/actor as rt
 import cane/runtime/process
-import gleam/dict.{type Dict}
+import cane/symbol_table.{type DependencyProviders}
+import gleam/dict
 import gleam/dynamic
 import gleam/option.{None, Some}
 import gleam/otp/actor
 import support
+
+fn cid(value: Int) -> eff.ComponentId {
+  let assert Ok(id) = eff.component_id_from_int(value)
+  id
+}
 
 type RetireBehavior {
   RetireReply
@@ -17,8 +23,8 @@ type RetireBehavior {
 type FakeCoreState {
   FakeCoreState(
     events: process.ActorRef(protocol.CoreMessage),
-    replies: List(Result(Dict(String, Int), Nil)),
-    fallback: Result(Dict(String, Int), Nil),
+    replies: List(Result(DependencyProviders(eff.ComponentId), Nil)),
+    fallback: Result(DependencyProviders(eff.ComponentId), Nil),
     instantiate: Result(eff.ComponentId, protocol.CoreError),
     retire: RetireBehavior,
   )
@@ -60,20 +66,25 @@ fn handle_fake_core(
 }
 
 fn start_fake_core(
-  replies: List(Result(Dict(String, Int), Nil)),
-  fallback: Result(Dict(String, Int), Nil),
+  replies: List(Result(DependencyProviders(eff.ComponentId), Nil)),
+  fallback: Result(DependencyProviders(eff.ComponentId), Nil),
 ) -> #(
   process.ActorRef(protocol.CoreMessage),
   process.ActorRef(protocol.CoreMessage),
 ) {
-  start_fake_core_with(Ok(0), RetireReply, replies, fallback)
+  start_fake_core_with(
+    Ok(eff.initial_component_id()),
+    RetireReply,
+    replies,
+    fallback,
+  )
 }
 
 fn start_fake_core_with(
   instantiate: Result(eff.ComponentId, protocol.CoreError),
   retire: RetireBehavior,
-  replies: List(Result(Dict(String, Int), Nil)),
-  fallback: Result(Dict(String, Int), Nil),
+  replies: List(Result(DependencyProviders(eff.ComponentId), Nil)),
+  fallback: Result(DependencyProviders(eff.ComponentId), Nil),
 ) -> #(
   process.ActorRef(protocol.CoreMessage),
   process.ActorRef(protocol.CoreMessage),
@@ -118,12 +129,15 @@ pub fn component_owns_table_and_transitions_test() -> Result(
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       #(eff.Next(eff.Provide("k", dynamic.string("hidden"))), gated)
     })
-  let schema = eff.schema("owner", [], ["k"], fn() -> eff.Effect { effect })
-  let handle = support.start_component(1, schema, core)
+  let schema =
+    eff.schema("owner", fn() -> eff.Effect { effect })
+    |> eff.provides(["k"])
+    |> eff.build()
+  let handle = support.start_component(cid(1), schema, core)
 
   component.send(handle, protocol.StartLoad(dict.new()))
-  let assert Ok(protocol.FromComponent(protocol.LoadWaiting(1))) =
-    process.receive(events, 1000)
+  assert process.receive(events, 1000)
+    == Ok(protocol.FromComponent(protocol.LoadWaiting(cid(1))))
   component.send(handle, protocol.ReadBinding("k"))
   let assert Ok(protocol.FromComponent(protocol.BindingValue(Some(value)))) =
     process.receive(events, 1000)
@@ -134,15 +148,15 @@ pub fn component_owns_table_and_transitions_test() -> Result(
 
   let assert Ok(gate) = process.receive(started, 1000)
   process.send(gate, Nil)
-  let assert Ok(protocol.FromComponent(protocol.BecameActive(1, ["k"]))) =
-    process.receive(events, 1000)
+  assert process.receive(events, 1000)
+    == Ok(protocol.FromComponent(protocol.BecameActive(cid(1), ["k"])))
   component.send(handle, protocol.ResolveKey("k"))
-  let assert Ok(protocol.FromComponent(protocol.ResolvedKey(Some(1)))) =
-    process.receive(events, 1000)
+  assert process.receive(events, 1000)
+    == Ok(protocol.FromComponent(protocol.ResolvedKey(Some(cid(1)))))
 
   component.send(handle, protocol.BeginStop)
-  let assert Ok(protocol.FromComponent(protocol.EnteredUnloading(1, [], False))) =
-    process.receive(events, 1000)
+  assert process.receive(events, 1000)
+    == Ok(protocol.FromComponent(protocol.EnteredUnloading(cid(1), [], False)))
   component.send(handle, protocol.ReadBinding("k"))
   let assert Ok(protocol.FromComponent(protocol.BindingValue(Some(kept)))) =
     process.receive(events, 1000)
@@ -152,8 +166,8 @@ pub fn component_owns_table_and_transitions_test() -> Result(
     process.receive(events, 1000)
 
   component.send(handle, protocol.ContinueUnload)
-  let assert Ok(protocol.FromComponent(protocol.BecameInactive(1, []))) =
-    process.receive(events, 1000)
+  assert process.receive(events, 1000)
+    == Ok(protocol.FromComponent(protocol.BecameInactive(cid(1), [])))
   component.send(handle, protocol.ReadBinding("k"))
   let assert Ok(protocol.FromComponent(protocol.BindingValue(None))) =
     process.receive(events, 1000)
@@ -192,18 +206,20 @@ pub fn component_loading_lands_custom_then_stops_test() -> Result(
       #(eff.Next(eff.Provide("k", dynamic.string("hidden"))), custom_action)
     })
   let schema =
-    eff.schema("diverter", [], ["k", "second"], fn() -> eff.Effect { effect })
-  let handle = support.start_component(2, schema, core)
+    eff.schema("diverter", fn() -> eff.Effect { effect })
+    |> eff.provides(["k", "second"])
+    |> eff.build()
+  let handle = support.start_component(cid(2), schema, core)
 
   component.send(handle, protocol.StartLoad(dict.new()))
-  let assert Ok(protocol.FromComponent(protocol.LoadWaiting(2))) =
-    process.receive(events, 1000)
+  assert process.receive(events, 1000)
+    == Ok(protocol.FromComponent(protocol.LoadWaiting(cid(2))))
   component.send(handle, protocol.BeginStop)
 
   let assert Ok(gate) = process.receive(started, 1000)
   process.send(gate, Nil)
-  let assert Ok(protocol.FromComponent(protocol.EnteredUnloading(2, [], False))) =
-    process.receive(events, 1000)
+  assert process.receive(events, 1000)
+    == Ok(protocol.FromComponent(protocol.EnteredUnloading(cid(2), [], False)))
   component.send(handle, protocol.ReadBinding("k"))
   let assert Ok(protocol.FromComponent(protocol.BindingValue(Some(_)))) =
     process.receive(events, 1000)
@@ -212,8 +228,8 @@ pub fn component_loading_lands_custom_then_stops_test() -> Result(
     process.receive(events, 1000)
 
   component.send(handle, protocol.ContinueUnload)
-  let assert Ok(protocol.FromComponent(protocol.BecameInactive(2, []))) =
-    process.receive(events, 1000)
+  assert process.receive(events, 1000)
+    == Ok(protocol.FromComponent(protocol.BecameInactive(cid(2), [])))
   assert process.receive(compensation, 1000) == Ok("compensated")
   component.send(handle, protocol.ReadBinding("k"))
   let assert Ok(protocol.FromComponent(protocol.BindingValue(None))) =
@@ -221,8 +237,8 @@ pub fn component_loading_lands_custom_then_stops_test() -> Result(
 }
 
 pub fn loading_boundary_stops_on_view_change_test() -> Nil {
-  let initial = dict.from_list([#("db", 1)])
-  let changed = dict.from_list([#("db", 2)])
+  let initial = dict.from_list([#("db", cid(1))])
+  let changed = dict.from_list([#("db", cid(2))])
   let #(core, events) = start_fake_core([Ok(initial), Ok(changed)], Ok(changed))
   let second =
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
@@ -233,12 +249,15 @@ pub fn loading_boundary_stops_on_view_change_test() -> Nil {
       #(eff.Next(eff.Provide("a", dynamic.string("one"))), second)
     })
   let schema =
-    eff.schema("pipeline", ["db"], ["a", "b"], fn() -> eff.Effect { first })
-  let handle = support.start_component(3, schema, core)
+    eff.schema("pipeline", fn() -> eff.Effect { first })
+    |> eff.requires(["db"])
+    |> eff.provides(["a", "b"])
+    |> eff.build()
+  let handle = support.start_component(cid(3), schema, core)
   component.send(handle, protocol.StartLoad(initial))
 
-  let assert Ok(protocol.FromComponent(protocol.EnteredUnloading(3, [], False))) =
-    process.receive(events, 1000)
+  assert process.receive(events, 1000)
+    == Ok(protocol.FromComponent(protocol.EnteredUnloading(cid(3), [], False)))
   component.send(handle, protocol.ReadBinding("b"))
   let assert Ok(protocol.FromComponent(protocol.BindingValue(None))) =
     process.receive(events, 1000)
@@ -247,8 +266,8 @@ pub fn loading_boundary_stops_on_view_change_test() -> Nil {
     process.receive(events, 1000)
 
   component.send(handle, protocol.ContinueUnload)
-  let assert Ok(protocol.FromComponent(protocol.BecameInactive(3, []))) =
-    process.receive(events, 1000)
+  assert process.receive(events, 1000)
+    == Ok(protocol.FromComponent(protocol.BecameInactive(cid(3), [])))
   component.send(handle, protocol.ReadBinding("a"))
   let assert Ok(protocol.FromComponent(protocol.BindingValue(None))) =
     process.receive(events, 1000)
@@ -288,22 +307,22 @@ fn start_dying_core() -> process.ActorRef(protocol.CoreMessage) {
 pub fn component_core_query_failures_unload_without_crashing_test() -> Nil {
   let #(core, events) = start_fake_core([Error(Nil)], Ok(dict.new()))
   let schema = support.schema_done("viewer", [], [])
-  let handle = support.start_component(4, schema, core)
+  let handle = support.start_component(cid(4), schema, core)
   component.send(handle, protocol.StartLoad(dict.new()))
   assert process.receive(events, 1000)
     == Ok(
       protocol.FromComponent(protocol.EnteredUnloading(
-        4,
-        [protocol.CoreUnavailable(4, "view unavailable")],
+        cid(4),
+        [protocol.CoreUnavailable(cid(4), "view unavailable")],
         True,
       )),
     )
   component.send(handle, protocol.ContinueUnload)
   assert process.receive(events, 1000)
-    == Ok(protocol.FromComponent(protocol.BecameInactive(4, [])))
+    == Ok(protocol.FromComponent(protocol.BecameInactive(cid(4), [])))
 
   let dying = start_dying_core()
-  let handle2 = support.start_component(5, schema, dying)
+  let handle2 = support.start_component(cid(5), schema, dying)
   component.send(handle2, protocol.StartLoad(dict.new()))
   let reply = process.new_ref()
   component.send(
@@ -329,23 +348,22 @@ fn instantiate_effect(child: eff.ComponentSchema) -> eff.Effect {
 pub fn instantiate_failure_keeps_parent_and_child_attribution_test() -> Nil {
   let child = support.schema_done("child", [], [])
   let schema =
-    eff.schema("parent", [], [], fn() -> eff.Effect {
-      instantiate_effect(child)
-    })
+    eff.schema("parent", fn() -> eff.Effect { instantiate_effect(child) })
+    |> eff.build()
   let #(core, events) =
     start_fake_core_with(
-      Error(protocol.CoreComponentStartFailed(7, "factory failed")),
+      Error(protocol.CoreComponentStartFailed(cid(7), "factory failed")),
       RetireReply,
       [],
       Ok(dict.new()),
     )
-  let handle = support.start_component(6, schema, core)
+  let handle = support.start_component(cid(6), schema, core)
   component.send(handle, protocol.StartLoad(dict.new()))
   assert process.receive(events, 1000)
     == Ok(
       protocol.FromComponent(protocol.EnteredUnloading(
-        6,
-        [protocol.InstantiateFailed(6, Some(7), "factory failed")],
+        cid(6),
+        [protocol.InstantiateFailed(cid(6), Some(cid(7)), "factory failed")],
         True,
       )),
     )
@@ -354,7 +372,7 @@ pub fn instantiate_failure_keeps_parent_and_child_attribution_test() -> Nil {
     start_fake_core_with(
       Error(
         protocol.CoreEnvError(protocol.InstantiateFailed(
-          10,
+          cid(10),
           None,
           "parent retired",
         )),
@@ -363,13 +381,13 @@ pub fn instantiate_failure_keeps_parent_and_child_attribution_test() -> Nil {
       [],
       Ok(dict.new()),
     )
-  let handle2 = support.start_component(10, schema, rejecting_core)
+  let handle2 = support.start_component(cid(10), schema, rejecting_core)
   component.send(handle2, protocol.StartLoad(dict.new()))
   assert process.receive(rejecting_events, 1000)
     == Ok(
       protocol.FromComponent(protocol.EnteredUnloading(
-        10,
-        [protocol.InstantiateFailed(10, None, "parent retired")],
+        cid(10),
+        [protocol.InstantiateFailed(cid(10), None, "parent retired")],
         True,
       )),
     )
@@ -378,36 +396,41 @@ pub fn instantiate_failure_keeps_parent_and_child_attribution_test() -> Nil {
 pub fn retire_child_undo_reports_core_unavailable_test() -> Nil {
   let child = support.schema_done("child", [], [])
   let schema =
-    eff.schema("parent", [], [], fn() -> eff.Effect {
-      instantiate_effect(child)
-    })
+    eff.schema("parent", fn() -> eff.Effect { instantiate_effect(child) })
+    |> eff.build()
   let #(core, events) =
-    start_fake_core_with(Ok(7), RetireReply, [], Ok(dict.new()))
-  let handle = support.start_component(8, schema, core)
+    start_fake_core_with(Ok(cid(7)), RetireReply, [], Ok(dict.new()))
+  let handle = support.start_component(cid(8), schema, core)
   component.send(handle, protocol.StartLoad(dict.new()))
-  let assert Ok(protocol.FromComponent(protocol.BecameActive(8, []))) =
-    process.receive(events, 2000)
-  component.send(handle, protocol.BeginStop)
-  let assert Ok(protocol.FromComponent(protocol.EnteredUnloading(8, [], False))) =
-    process.receive(events, 2000)
-  component.send(handle, protocol.ContinueUnload)
-  let assert Ok(protocol.RetireSubtree(_, 7)) = process.receive(events, 2000)
   assert process.receive(events, 2000)
-    == Ok(protocol.FromComponent(protocol.BecameInactive(8, [])))
+    == Ok(protocol.FromComponent(protocol.BecameActive(cid(8), [])))
+  component.send(handle, protocol.BeginStop)
+  assert process.receive(events, 2000)
+    == Ok(protocol.FromComponent(protocol.EnteredUnloading(cid(8), [], False)))
+  component.send(handle, protocol.ContinueUnload)
+  let assert Ok(protocol.RetireSubtree(_, subtree_root)) =
+    process.receive(events, 2000)
+  assert subtree_root == cid(7)
+  assert process.receive(events, 2000)
+    == Ok(protocol.FromComponent(protocol.BecameInactive(cid(8), [])))
 
   let #(dying_core, dying_events) =
-    start_fake_core_with(Ok(9), RetireIgnore, [], Ok(dict.new()))
-  let handle2 = support.start_component(8, schema, dying_core)
+    start_fake_core_with(Ok(cid(9)), RetireIgnore, [], Ok(dict.new()))
+  let handle2 = support.start_component(cid(8), schema, dying_core)
   component.send(handle2, protocol.StartLoad(dict.new()))
-  let assert Ok(protocol.FromComponent(protocol.BecameActive(8, []))) =
-    process.receive(dying_events, 2000)
+  assert process.receive(dying_events, 2000)
+    == Ok(protocol.FromComponent(protocol.BecameActive(cid(8), [])))
   component.send(handle2, protocol.BeginStop)
-  let assert Ok(protocol.FromComponent(protocol.EnteredUnloading(8, [], False))) =
-    process.receive(dying_events, 2000)
+  assert process.receive(dying_events, 2000)
+    == Ok(protocol.FromComponent(protocol.EnteredUnloading(cid(8), [], False)))
   component.send(handle2, protocol.ContinueUnload)
-  let assert Ok(protocol.RetireSubtree(_, 9)) =
+  let assert Ok(protocol.RetireSubtree(_, subtree_root)) =
     process.receive(dying_events, 2000)
-  let assert Ok(protocol.FromComponent(protocol.BecameInactive(8, errors))) =
-    process.receive(dying_events, 6000)
-  assert errors == [protocol.CoreUnavailable(8, "timeout")]
+  assert subtree_root == cid(9)
+  let assert Ok(protocol.FromComponent(protocol.BecameInactive(
+    inactive_id,
+    errors,
+  ))) = process.receive(dying_events, 6000)
+  assert inactive_id == cid(8)
+  assert errors == [protocol.CoreUnavailable(cid(8), "timeout")]
 }

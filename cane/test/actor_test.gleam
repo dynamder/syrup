@@ -1,4 +1,5 @@
 import cane/core
+import cane/effect as eff
 import cane/protocol
 import cane/runtime/actor as rt
 import cane/runtime/process
@@ -57,7 +58,7 @@ pub fn core_supervisor_baseline_test() -> Nil {
     support.provides_schema("supervised", [], [#("k", dynamic.string("ok"))])
   let assert Ok(outcome) = core.insert(supervised.core, None, schema)
   assert outcome.errors == []
-  assert outcome.value == 1
+  assert outcome.value == eff.initial_component_id()
   let assert Ok(settled) = core.settle(supervised.core)
   assert settled.errors == []
   assert settled.value == protocol.Stable

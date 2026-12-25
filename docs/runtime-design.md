@@ -27,28 +27,40 @@
 - `Value` 统一使用 Gleam 的 `Dynamic`：
 
 ```gleam
+import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 
 pub type Key = String
 pub type Value = Dynamic
-pub type Namespace = String
-pub const default_namespace: Namespace = "default"
+pub type Bindings = Dict(Key, Value)
+
+pub opaque type Namespace {
+  Default
+  Named(String)
+}
+
+pub type ScopedKey {
+  ScopedKey(namespace: Namespace, key: Key)
+}
 
 pub type KeySchema {
   KeySchema(namespace: Namespace, name: Key, ops: List(String))
 }
 ```
 
-`cane/binding` 提供上述原语与 `key_schema(namespace, name, ops)` 构造器。
+`cane/symbol_table` 提供上述原语以及通用 `SymbolTable(provider)` 抽象；`effect` 负责 `SchemaBuilder` 与 effect 协议。
 
-- `Namespace`：key 的解析作用域。同一 key 可映射到 `(Namespace, Key)` 的不同绑定；简化系统只有一个默认 Namespace。
+- `Namespace`：key 的解析作用域。`default_namespace()` 返回 `Default`；`named_namespace(name)` 去除首尾空白并拒绝空名，返回 `Result`。`Default` 与 `Named("default")` 是不同作用域，`namespace_label(ns)` 仅用于显示（两者都显示为 `"default"`），不能作为作用域身份。
+- `KeySchema` 携带 `Namespace`；`key_schema(namespace, name, ops)` 校验并返回 `Result`，拒绝空或全空白的 key；`scope_key_schema(key_schema, namespace)` 生成同 key/ops 的新作用域 schema。
+- `SymbolTable(provider)` 统一管理 claims、已发布 provider 索引和依赖解析，不存储 key 值：`claim` 在 Loading 开始时登记，`publish` 在 Active 时发布，`withdraw_provider` 在 Unloading 或崩溃时同时撤销 claims 与发布；`resolve`、`provider_of`、`is_published` 查询该表。provider 类型参数化以避免与 `effect` 循环依赖。
 
 ### 1.2 所有权与全局视图
 
 ```rust
 struct Environment {
     state: EnvState,                      // Stable | Unstable
-    components: HashMap<ComponentId, Component>, // 唯一拥有所有 Component
+    components: HashMap<ComponentId, Component>, // registry + 生命周期 + 调度
+    symbols: SymbolTable<ComponentId>,    // claims + 发布索引 + 解析
 }
 
 enum EnvState { Stable, Unstable }
@@ -63,21 +75,26 @@ struct Component {
 }
 
 struct ComponentSchema {
+    namespace: Namespace,
     name: String,
     deps: Vec<Key>,
     provides: Vec<Key>,
     effect: fn() -> Effect,
+    operations: Dict<Key, Dict<String, OperationHandler>>,
 }
 ```
 
-- Environment 拥有所有 Component。
+- `ComponentId` 为 opaque 类型，仅通过 `initial_component_id`、`component_id_from_int`（拒绝 `<= 0`）、`component_id_to_int`、`component_id_successor` 在边界转换；按 id 排序时使用 `component_id_to_int`。
+- `ComponentSchema` 由 `SchemaBuilder` 构建：`eff.schema(name, effect)` 默认 `default_namespace()`、空 deps/provides/operations，再依次 pipe `eff.in_namespace`、`eff.requires`、`eff.provides`、`eff.operation`，最后 `eff.build`；`effect` 为 `fn() -> Effect`。
+- Environment 拥有所有 Component，并只保留 registry、生命周期和调度；provider claims、发布索引与依赖解析交给 `symbols: SymbolTable(ComponentId)`。
 - Component 拥有自己的 `table`、`state`、`undo`、`view`。
 - key 的值只存在 provider Component.table 中。
-- 全局符号表不是第二份存储，而是查询结果：
+- 全局符号表不是第二份存储，而是 `SymbolTable` 中的 claims/发布索引与由此得到的查询结果：
 
 ```rust
 fn lookup(env: &Environment, caller: ComponentId, key: Key) -> Option<&Value> {
-    let provider = provider_of(env, caller, key)?;
+    let namespace = env.components.get(&caller)?.schema.namespace;
+    let provider = provider_of(&env.symbols, namespace, key)?;
     env.components.get(&provider)?.table.get(&key)
 }
 ```
@@ -312,4 +329,4 @@ BEAM 函数是一等值，可放消息/结构；但跨节点需模块已加载�
 3. M2：Effect 协议：Provide/Call/Instantiate/RunCustom、Abort 扩展。
 4. M3：Environment + registry：依赖图、provider 注册、monitor、EnvState。
 5. M4：动态 Component 树：factory_supervisor、父子 link、卸载顺序、崩溃清理。
-6. M5：类型化能力：typed key helpers、Namespace、替换实现测试。
+6. M5：类型化能力：typed key helpers、opaque Namespace、SymbolTable、SchemaBuilder、替换实现测试。

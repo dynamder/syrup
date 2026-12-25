@@ -1,9 +1,12 @@
 //// Human-runnable demo of the cane runtime using real OTP processes.
 
-import cane/binding.{type KeySchema, type Value, default_namespace, key_schema}
 import cane/core
 import cane/effect.{type OperationHandler} as eff
 import cane/runtime/process
+import cane/symbol_table.{
+  type KeySchema, type Value, default_namespace, key_schema, named_namespace,
+  namespace_label,
+}
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some}
@@ -43,12 +46,13 @@ fn provide_effect(schema: KeySchema, value: a) -> eff.Effect {
 }
 
 fn value_provider(schema: KeySchema, value: a) -> eff.ComponentSchema {
-  eff.schema_for(
-    schema,
-    "provider-" <> schema.namespace <> "-" <> schema.name,
-    [],
+  eff.schema(
+    "provider-" <> namespace_label(schema.namespace) <> "-" <> schema.name,
     fn() -> eff.Effect { provide_effect(schema, value) },
   )
+  |> eff.in_namespace(schema.namespace)
+  |> eff.provides([schema.name])
+  |> eff.build()
 }
 
 fn read_handler(
@@ -72,10 +76,13 @@ fn read_provider(
   value: String,
   report: process.ActorRef(String),
 ) -> eff.ComponentSchema {
-  eff.schema_for(schema, "service-" <> value, [], fn() -> eff.Effect {
+  eff.schema("service-" <> value, fn() -> eff.Effect {
     provide_effect(schema, value)
   })
-  |> eff.with_operation(schema.name, "get", read_handler(report, value))
+  |> eff.in_namespace(schema.namespace)
+  |> eff.provides([schema.name])
+  |> eff.operation(schema.name, "get", read_handler(report, value))
+  |> eff.build()
 }
 
 fn observer(service: KeySchema, observed: KeySchema) -> eff.ComponentSchema {
@@ -86,11 +93,15 @@ fn observer(service: KeySchema, observed: KeySchema) -> eff.ComponentSchema {
         Error(_) -> #(eff.Abort, done())
       }
     })
-  eff.schema_for(observed, "observer", [service.name], fn() -> eff.Effect {
+  eff.schema("observer", fn() -> eff.Effect {
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       #(eff.Next(eff.Call(service.name, "get", dynamic.nil())), after)
     })
   })
+  |> eff.in_namespace(observed.namespace)
+  |> eff.requires([service.name])
+  |> eff.provides([observed.name])
+  |> eff.build()
 }
 
 fn instantiate_child(child: eff.ComponentSchema) -> eff.Effect {
@@ -98,7 +109,10 @@ fn instantiate_child(child: eff.ComponentSchema) -> eff.Effect {
     eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       case last {
         eff.Component(child_id) -> #(
-          eff.Next(eff.Provide("child_id", dynamic.int(child_id))),
+          eff.Next(eff.Provide(
+            "child_id",
+            dynamic.int(eff.component_id_to_int(child_id)),
+          )),
           done(),
         )
         _ -> #(eff.Abort, done())
@@ -109,7 +123,10 @@ fn instantiate_child(child: eff.ComponentSchema) -> eff.Effect {
   })
 }
 
-fn insert(runtime: core.CoreHandle, schema: eff.ComponentSchema) -> Int {
+fn insert(
+  runtime: core.CoreHandle,
+  schema: eff.ComponentSchema,
+) -> eff.ComponentId {
   let assert Ok(outcome) = core.insert(runtime, None, schema)
   assert outcome.errors == []
   outcome.value
@@ -118,7 +135,7 @@ fn insert(runtime: core.CoreHandle, schema: eff.ComponentSchema) -> Int {
 fn lookup_value(
   decoder: fn(Value) -> Result(a, String),
   runtime: core.CoreHandle,
-  caller: Int,
+  caller: eff.ComponentId,
   key_name: String,
 ) -> a {
   let assert Ok(outcome) = core.lookup(runtime, caller, key_name)
@@ -132,15 +149,16 @@ pub fn main() -> Nil {
   process.println("=== cane runtime demo ===")
   let assert Ok(runtime) = core.start()
 
-  let greeting = key_schema(default_namespace, "greeting", ["get"])
-  let greeting_observed = key_schema(default_namespace, "greeting_observed", [])
+  let assert Ok(greeting) = key_schema(default_namespace(), "greeting", ["get"])
+  let assert Ok(greeting_observed) =
+    key_schema(default_namespace(), "greeting_observed", [])
   let _ = insert(runtime, read_provider(greeting, "hello", process.new_ref()))
   let observer_id = insert(runtime, observer(greeting, greeting_observed))
   let observed =
     lookup_value(decode_string, runtime, observer_id, greeting_observed.name)
   process.println(
     "[typed contract] namespace="
-    <> greeting.namespace
+    <> namespace_label(greeting.namespace)
     <> " key="
     <> greeting.name,
   )
@@ -155,26 +173,42 @@ pub fn main() -> Nil {
   )
   process.println("[provider+call] observer=" <> observed)
 
-  let child_schema_key = key_schema("child-space", "child_value", [])
+  let assert Ok(child_space) = named_namespace("child-space")
+  let assert Ok(child_schema_key) = key_schema(child_space, "child_value", [])
   let child_schema = value_provider(child_schema_key, "child-ok")
   let parent_schema =
-    eff.schema("parent", [], ["child_id"], fn() -> eff.Effect {
-      instantiate_child(child_schema)
-    })
+    eff.schema("parent", fn() -> eff.Effect { instantiate_child(child_schema) })
+    |> eff.provides(["child_id"])
+    |> eff.build()
   let parent_id = insert(runtime, parent_schema)
-  let child_id = lookup_value(decode_int, runtime, parent_id, "child_id")
+  let child_id_int = lookup_value(decode_int, runtime, parent_id, "child_id")
+  let assert Ok(child_id) = eff.component_id_from_int(child_id_int)
   let child_value =
     lookup_value(decode_string, runtime, child_id, child_schema_key.name)
   process.println("[dynamic child] value=" <> child_value)
 
-  let contract_a = key_schema("tenant-a", "db", [])
-  let contract_b = key_schema("tenant-b", "db", [])
+  let assert Ok(tenant_a) = named_namespace("tenant-a")
+  let assert Ok(tenant_b) = named_namespace("tenant-b")
+  let assert Ok(contract_a) = key_schema(tenant_a, "db", [])
+  let assert Ok(contract_b) = key_schema(tenant_b, "db", [])
   let _ = insert(runtime, value_provider(contract_a, "A"))
   let _ = insert(runtime, value_provider(contract_b, "B"))
   let dep_a =
-    insert(runtime, eff.schema_in("tenant-a", "dep-a", ["db"], [], done))
+    insert(
+      runtime,
+      eff.schema("dep-a", done)
+        |> eff.in_namespace(tenant_a)
+        |> eff.requires(["db"])
+        |> eff.build(),
+    )
   let dep_b =
-    insert(runtime, eff.schema_in("tenant-b", "dep-b", ["db"], [], done))
+    insert(
+      runtime,
+      eff.schema("dep-b", done)
+        |> eff.in_namespace(tenant_b)
+        |> eff.requires(["db"])
+        |> eff.build(),
+    )
   let seen_a = lookup_value(decode_string, runtime, dep_a, "db")
   let seen_b = lookup_value(decode_string, runtime, dep_b, "db")
   process.println(
@@ -182,8 +216,9 @@ pub fn main() -> Nil {
   )
 
   let reads = process.new_ref()
-  let backend = key_schema(default_namespace, "backend", ["get"])
-  let backend_seen = key_schema(default_namespace, "backend_seen", [])
+  let assert Ok(backend) = key_schema(default_namespace(), "backend", ["get"])
+  let assert Ok(backend_seen) =
+    key_schema(default_namespace(), "backend_seen", [])
   let old_id = insert(runtime, read_provider(backend, "v1", reads))
   let backend_observer = insert(runtime, observer(backend, backend_seen))
   let before =

@@ -1,8 +1,8 @@
-import cane/binding.{type Key}
 import cane/component
 import cane/effect as eff
 import cane/protocol
 import cane/runtime/process
+import cane/symbol_table.{type Key}
 import gleam/dynamic.{type Dynamic, nil}
 import gleam/dynamic/decode
 import gleam/list
@@ -53,7 +53,10 @@ pub fn schema_done(
   deps: List(Key),
   provides: List(Key),
 ) -> eff.ComponentSchema {
-  eff.schema(name, deps, provides, done)
+  eff.schema(name, done)
+  |> eff.requires(deps)
+  |> eff.provides(provides)
+  |> eff.build()
 }
 
 pub fn provides_schema(
@@ -62,7 +65,10 @@ pub fn provides_schema(
   entries: List(#(Key, Dynamic)),
 ) -> eff.ComponentSchema {
   let keys = list.map(entries, fn(entry: #(Key, Dynamic)) -> Key { entry.0 })
-  eff.schema(name, deps, keys, fn() -> eff.Effect { provide_effect(entries) })
+  eff.schema(name, fn() -> eff.Effect { provide_effect(entries) })
+  |> eff.requires(deps)
+  |> eff.provides(keys)
+  |> eff.build()
 }
 
 pub fn provide_effect(entries: List(#(Key, Dynamic))) -> eff.Effect {

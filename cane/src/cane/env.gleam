@@ -1,11 +1,17 @@
 //// Pure environment registry, claims, dependency resolution, and scheduling.
 
-import cane/binding.{type Key, type Namespace}
 import cane/component
-import cane/effect.{type ComponentId, type ComponentSchema}
+import cane/effect.{
+  type ComponentId, type ComponentSchema, component_id_successor,
+  component_id_to_int, initial_component_id,
+}
 import cane/protocol.{
   type EnvError, type EnvState, InstantiateFailed, Stable, UnknownComponent,
   UnknownParent, Unstable,
+}
+import cane/symbol_table.{
+  type DependencyProviders, type Key, type Namespace, type SymbolTable, claim,
+  is_published, new_table, publish, resolve, withdraw_provider,
 }
 import gleam/dict.{type Dict}
 import gleam/int
@@ -20,12 +26,6 @@ pub type Lifecycle {
   LifecycleActive
   LifecycleUnloading
 }
-
-type DependencyProviders =
-  Dict(Key, ComponentId)
-
-type ScopedKey =
-  #(Namespace, Key)
 
 type Pending {
   PendingNone
@@ -43,34 +43,37 @@ type Entry {
     retired: Bool,
     blocked: Option(String),
     pending: Pending,
-    committed_view: DependencyProviders,
+    committed_view: DependencyProviders(ComponentId),
   )
 }
 
 /// `entries` is the component registry by id, including keyless and multi-key
-/// components in every lifecycle state. `providers` indexes published
-/// `ScopedKey` values to a provider `ComponentId` rather than storing entries:
-/// one component may provide several keys or none, a key can be withdrawn
-/// while its component still exists, and binding values live in provider
-/// actors rather than here.
+/// components in every lifecycle state. `symbols` owns provider claims,
+/// publications, and dependency resolution; binding values live in provider
+/// actors rather than here. Env keeps the registry, lifecycle, and scheduling.
 pub opaque type Env {
   Env(
     state: EnvState,
     entries: Dict(ComponentId, Entry),
-    providers: Dict(ScopedKey, ComponentId),
+    symbols: SymbolTable(ComponentId),
     next_id: ComponentId,
   )
 }
 
 pub type Action {
-  StartComponent(component.ComponentHandle, DependencyProviders)
+  StartComponent(component.ComponentHandle, DependencyProviders(ComponentId))
   StopComponent(component.ComponentHandle)
   ContinueUnload(component.ComponentHandle)
   ShutdownComponent(ComponentId, component.ComponentHandle)
 }
 
 pub fn new() -> Env {
-  Env(state: Stable, entries: dict.new(), providers: dict.new(), next_id: 1)
+  Env(
+    state: Stable,
+    entries: dict.new(),
+    symbols: new_table(),
+    next_id: initial_component_id(),
+  )
 }
 
 pub fn state(env: Env) -> EnvState {
@@ -144,7 +147,13 @@ pub fn add_component(
       committed_view: dict.new(),
     )
   let entries = dict.insert(env.entries, id, e)
-  let env = Env(..env, state: Unstable, entries: entries, next_id: id + 1)
+  let env =
+    Env(
+      ..env,
+      state: Unstable,
+      entries: entries,
+      next_id: component_id_successor(id),
+    )
   #(env, id)
 }
 
@@ -221,15 +230,8 @@ pub fn activate(env: Env, id: ComponentId, keys: List(Key)) -> Env {
   case dict.get(env.entries, id) {
     Error(_) -> env
     Ok(e) -> {
-      let namespace = e.schema.namespace
-      let add = fn(acc: Dict(ScopedKey, ComponentId), key: Key) -> Dict(
-        ScopedKey,
-        ComponentId,
-      ) {
-        dict.insert(acc, #(namespace, key), id)
-      }
-      let providers = list.fold(keys, env.providers, add)
-      change(Env(..env, providers: providers), id, fn(e: Entry) -> Entry {
+      let symbols = publish(env.symbols, id, e.schema.namespace, keys)
+      change(Env(..env, symbols: symbols), id, fn(e: Entry) -> Entry {
         let pending = case e.pending {
           PendingLoad -> PendingNone
           _ -> e.pending
@@ -254,21 +256,19 @@ pub fn enter_unloading(env: Env, id: ComponentId, blocked: Bool) -> Env {
       let e = Entry(..e, life: LifecycleUnloading, blocked: mark)
       Entry(..e, pending: PendingNone)
     })
-  let keep = fn(_: ScopedKey, owner: ComponentId) -> Bool { owner != id }
-  Env(..env, providers: dict.filter(env.providers, keep))
+  Env(..env, symbols: withdraw_provider(env.symbols, id))
 }
 
 pub fn component_crashed(env: Env, id: ComponentId) -> Result(Env, Nil) {
   case dict.get(env.entries, id) {
     Error(_) -> Error(Nil)
     Ok(_) -> {
-      let keep = fn(_: ScopedKey, owner: ComponentId) -> Bool { owner != id }
       let env =
         Env(
           ..env,
           state: Unstable,
           entries: dict.delete(env.entries, id),
-          providers: dict.filter(env.providers, keep),
+          symbols: withdraw_provider(env.symbols, id),
         )
       Ok(retire_subtree(env, id))
     }
@@ -291,7 +291,7 @@ pub fn became_inactive(env: Env, id: ComponentId) -> Env {
 pub fn target_view(
   env: Env,
   id: ComponentId,
-) -> Result(DependencyProviders, Nil) {
+) -> Result(DependencyProviders(ComponentId), Nil) {
   case dict.get(env.entries, id) {
     Error(_) -> Error(Nil)
     Ok(e) -> resolve_view(env, e.schema.namespace, e.schema.deps)
@@ -312,14 +312,10 @@ pub fn is_published_provider_in(
   key: Key,
   provider: ComponentId,
 ) -> Bool {
-  case dict.get(env.providers, #(namespace, key)) {
-    Error(_) -> False
-    Ok(pid) ->
-      pid == provider
-      && case dict.get(env.entries, provider) {
-        Ok(Entry(life: LifecycleActive, retired: False, ..)) -> True
-        _ -> False
-      }
+  is_published(env.symbols, namespace, key, provider)
+  && case dict.get(env.entries, provider) {
+    Ok(Entry(life: LifecycleActive, retired: False, ..)) -> True
+    _ -> False
   }
 }
 
@@ -335,7 +331,11 @@ pub fn component_namespace(
 
 pub fn plan(env: Env) -> #(Env, List(Action)) {
   let #(env, stops) = drop_retired(env)
-  let ids = dict.keys(env.entries) |> list.sort(int.compare)
+  let ids =
+    dict.keys(env.entries)
+    |> list.sort(fn(a: ComponentId, b: ComponentId) -> order.Order {
+      int.compare(component_id_to_int(a), component_id_to_int(b))
+    })
   let #(env, actions) =
     list.fold(
       ids,
@@ -371,7 +371,7 @@ pub fn quiesce(env: Env) -> Env {
   Env(..env, state: Stable)
 }
 
-fn fingerprint(view: DependencyProviders) -> String {
+fn fingerprint(view: DependencyProviders(ComponentId)) -> String {
   view
   |> dict.to_list
   |> list.sort(
@@ -380,7 +380,7 @@ fn fingerprint(view: DependencyProviders) -> String {
     },
   )
   |> list.map(fn(e: #(Key, ComponentId)) -> String {
-    e.0 <> "=" <> int.to_string(e.1)
+    e.0 <> "=" <> int.to_string(component_id_to_int(e.1))
   })
   |> string.join(",")
 }
@@ -431,23 +431,29 @@ fn start_inactive(
   env: Env,
   id: ComponentId,
   e: Entry,
-  view: DependencyProviders,
+  view: DependencyProviders(ComponentId),
 ) -> #(Env, Option(Action)) {
   let blocked = e.blocked == Some(fingerprint(view))
-  let free = claims_clear(env, id, e.schema.namespace, e.schema.provides)
-  case blocked || !free {
+  case blocked {
     True -> #(env, None)
-    False -> {
-      let e =
-        Entry(
-          ..e,
-          life: LifecycleLoading,
-          blocked: None,
-          pending: PendingLoad,
-          committed_view: view,
-        )
-      #(put(env, id, e), Some(StartComponent(e.handle, view)))
-    }
+    False ->
+      case claim(env.symbols, id, e.schema.namespace, e.schema.provides) {
+        Error(_) -> #(env, None)
+        Ok(symbols) -> {
+          let e =
+            Entry(
+              ..e,
+              life: LifecycleLoading,
+              blocked: None,
+              pending: PendingLoad,
+              committed_view: view,
+            )
+          #(
+            put(Env(..env, symbols: symbols), id, e),
+            Some(StartComponent(e.handle, view)),
+          )
+        }
+      }
   }
 }
 
@@ -482,46 +488,29 @@ fn resolve_view(
   env: Env,
   namespace: Namespace,
   deps: List(Key),
-) -> Result(DependencyProviders, Nil) {
-  list.try_fold(
-    deps,
-    dict.new(),
-    fn(acc: Dict(Key, ComponentId), key: Key) -> Result(
-      Dict(Key, ComponentId),
-      Nil,
-    ) {
-      case dict.get(env.providers, #(namespace, key)) {
-        Error(_) -> Error(Nil)
-        Ok(pid) ->
-          case dict.get(env.entries, pid) {
-            Ok(Entry(life: LifecycleActive, retired: False, ..)) ->
-              Ok(dict.insert(acc, key, pid))
-            _ -> Error(Nil)
+) -> Result(DependencyProviders(ComponentId), Nil) {
+  case resolve(env.symbols, namespace, deps) {
+    Error(_) -> Error(Nil)
+    Ok(providers) ->
+      list.try_fold(
+        deps,
+        dict.new(),
+        fn(acc: Dict(Key, ComponentId), key: Key) -> Result(
+          Dict(Key, ComponentId),
+          Nil,
+        ) {
+          case dict.get(providers, key) {
+            Error(_) -> Error(Nil)
+            Ok(provider) ->
+              case dict.get(env.entries, provider) {
+                Ok(Entry(life: LifecycleActive, retired: False, ..)) ->
+                  Ok(dict.insert(acc, key, provider))
+                _ -> Error(Nil)
+              }
           }
-      }
-    },
-  )
-}
-
-fn claims_clear(
-  env: Env,
-  id: ComponentId,
-  namespace: Namespace,
-  provides: List(Key),
-) -> Bool {
-  env.entries
-  |> dict.to_list
-  |> list.all(fn(pair: #(ComponentId, Entry)) -> Bool {
-    let #(other_id, other) = pair
-    other_id == id
-    || !claiming(other.life)
-    || other.schema.namespace != namespace
-    || !shares(other.schema.provides, provides)
-  })
-}
-
-fn claiming(life: Lifecycle) -> Bool {
-  life == LifecycleLoading || life == LifecycleActive
+        },
+      )
+  }
 }
 
 fn has_dependents(
