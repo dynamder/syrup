@@ -1,36 +1,12 @@
 //// Effect protocol, feedback, undo, schemas, and typed key helpers.
 
+import cane/component_id.{type ComponentId}
 import cane/key.{type Key, type KeySchema, type Namespace, default_namespace}
 import cane/runtime/process
 import cane/symbol_table.{type OperationHandler, type Value}
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/option.{type Option}
-
-pub opaque type ComponentId {
-  ComponentId(Int)
-}
-
-pub fn initial_component_id() -> ComponentId {
-  ComponentId(1)
-}
-
-pub fn component_id_from_int(value: Int) -> Result(ComponentId, String) {
-  case value > 0 {
-    True -> Ok(ComponentId(value))
-    False -> Error("component id must be positive")
-  }
-}
-
-pub fn component_id_to_int(id: ComponentId) -> Int {
-  let ComponentId(value) = id
-  value
-}
-
-pub fn component_id_successor(id: ComponentId) -> ComponentId {
-  let ComponentId(value) = id
-  ComponentId(value + 1)
-}
 
 pub type Custom =
   fn() -> Dynamic

@@ -1,5 +1,6 @@
 //// Human-runnable demo of the cane runtime using real OTP processes.
 
+import cane/component_id
 import cane/core
 import cane/effect as eff
 import cane/key.{
@@ -23,13 +24,6 @@ fn decode_string(data: dynamic.Dynamic) -> Result(String, String) {
   decode.run(data, decode.string)
   |> result.map_error(fn(_: List(decode.DecodeError)) -> String {
     "expected string"
-  })
-}
-
-fn decode_int(data: dynamic.Dynamic) -> Result(Int, String) {
-  decode.run(data, decode.int)
-  |> result.map_error(fn(_: List(decode.DecodeError)) -> String {
-    "expected int"
   })
 }
 
@@ -105,17 +99,17 @@ fn observer(service: KeySchema, observed: KeySchema) -> eff.ComponentSchema {
   |> eff.build()
 }
 
-fn instantiate_child(child: eff.ComponentSchema) -> eff.Effect {
+fn instantiate_child(
+  child: eff.ComponentSchema,
+  report: process.ActorRef(String),
+) -> eff.Effect {
   let after =
     eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
       case last {
-        eff.Component(child_id) -> #(
-          eff.Next(eff.Provide(
-            "child_id",
-            dynamic.int(eff.component_id_to_int(child_id)),
-          )),
-          done(),
-        )
+        eff.Component(child_id) -> {
+          process.send(report, component_id.format(child_id))
+          #(eff.Done, done())
+        }
         _ -> #(eff.Abort, done())
       }
     })
@@ -127,7 +121,7 @@ fn instantiate_child(child: eff.ComponentSchema) -> eff.Effect {
 fn insert(
   runtime: core.CoreHandle,
   schema: eff.ComponentSchema,
-) -> eff.ComponentId {
+) -> component_id.ComponentId {
   let assert Ok(outcome) = core.insert(runtime, None, schema)
   assert outcome.errors == []
   outcome.value
@@ -136,7 +130,7 @@ fn insert(
 fn lookup_value(
   decoder: fn(Value) -> Result(a, String),
   runtime: core.CoreHandle,
-  caller: eff.ComponentId,
+  caller: component_id.ComponentId,
   key_name: String,
 ) -> a {
   let assert Ok(outcome) = core.lookup(runtime, caller, key_name)
@@ -175,18 +169,32 @@ pub fn main() -> Nil {
   process.println("[provider+call] observer=" <> observed)
 
   let assert Ok(child_space) = named_namespace("child-space")
-  let assert Ok(child_schema_key) = key_schema(child_space, "child_value", [])
-  let child_schema = value_provider(child_schema_key, "child-ok")
+  let assert Ok(child_value_key) =
+    key_schema(child_space, "child_value", ["get"])
+  let assert Ok(child_observed_key) =
+    key_schema(child_space, "child_observed", [])
+  let child_schema =
+    read_provider(child_value_key, "child-ok", process.new_ref())
+  let child_report = process.new_ref()
   let parent_schema =
-    eff.schema("parent", fn() -> eff.Effect { instantiate_child(child_schema) })
-    |> eff.provides(["child_id"])
+    eff.schema("parent", fn() -> eff.Effect {
+      instantiate_child(child_schema, child_report)
+    })
     |> eff.build()
-  let parent_id = insert(runtime, parent_schema)
-  let child_id_int = lookup_value(decode_int, runtime, parent_id, "child_id")
-  let assert Ok(child_id) = eff.component_id_from_int(child_id_int)
+  let _ = insert(runtime, parent_schema)
+  let child_observer_id =
+    insert(runtime, observer(child_value_key, child_observed_key))
   let child_value =
-    lookup_value(decode_string, runtime, child_id, child_schema_key.name)
-  process.println("[dynamic child] value=" <> child_value)
+    lookup_value(
+      decode_string,
+      runtime,
+      child_observer_id,
+      child_observed_key.name,
+    )
+  let assert Ok(child_label) = process.receive(child_report, 1000)
+  process.println(
+    "[dynamic child] id=" <> child_label <> " value=" <> child_value,
+  )
 
   let assert Ok(tenant_a) = named_namespace("tenant-a")
   let assert Ok(tenant_b) = named_namespace("tenant-b")

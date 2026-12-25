@@ -1,3 +1,4 @@
+import cane/component_id.{type ComponentId}
 import cane/core
 import cane/effect as eff
 import cane/env
@@ -55,7 +56,7 @@ fn dependent_schema(
 
 fn lookup_text(
   handle: core.CoreHandle,
-  caller: eff.ComponentId,
+  caller: ComponentId,
   key_name: String,
   decoder: fn(Value) -> Result(String, String),
 ) -> String {
@@ -133,7 +134,7 @@ pub fn typed_contract_roundtrip_and_outcome_decode_test() -> Nil {
       assert eff.decode_outcome(int_decoder, eff.Value(encoded)) == Ok(42)
       assert eff.decode_outcome(int_decoder, eff.Custom(encoded))
         == Error("custom feedback is not a key value")
-      let assert Ok(seven) = eff.component_id_from_int(7)
+      let assert [seven] = support.allocate_ids(1)
       assert eff.decode_outcome(int_decoder, eff.Component(seven))
         == Error("component feedback is not a key value")
       assert eff.decode_outcome(int_decoder, eff.Nothing)

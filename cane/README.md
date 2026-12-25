@@ -21,7 +21,7 @@ Cane is a Gleam component runtime built on a layered lifecycle state machine and
 - `eff.schema(name, effect)` starts a `SchemaBuilder`; pipe through `in_namespace`, `requires`, `provides`, and `operation`, then finish with `build`.
 - `eff.EffectAction` has `Provide`, `Call`, `Instantiate`, and `RunCustom`. `eff.EffectFeedback` carries `Nothing`, `Value`, `Component`, and `Custom`; `eff.Undo` records `RemoveOwnBinding`, `RestoreProviderValue`, `RetireChild`, and `CustomUndo` on a LIFO stack.
 - `eff.provide` and `eff.decode_outcome` are the typed key helpers.
-- `eff.ComponentId` is opaque. Use `eff.initial_component_id()`, `eff.component_id_from_int(n)` (rejects `n <= 0`), `eff.component_id_to_int(id)`, and `eff.component_id_successor(id)` at boundaries.
+- `cane/component_id` defines opaque `ComponentId` and opaque `Generator`. Ids are allocated only by the runtime: `env.allocate_id` / `env.insert_component` (used by `core.insert` and `Instantiate`) or `env.add_component`; standalone actors and tests use an isolated `component_id.new_generator()` plus `component_id.allocate`. There is no `Int` <-> `ComponentId` conversion. Compare ids with `==`, sort with `component_id.compare`, and use `component_id.format` for display or fingerprints only (never parse it back).
 
 ### Minimal example
 
@@ -132,7 +132,7 @@ Run from the `cane/` directory:
 gleam run --module cane/demo
 ```
 
-The demo uses the real OTP runtime and prints deterministic, labeled sections for the typed key helpers, provider plus dependent `Call`, dynamic `Instantiate` child, namespace isolation, and replacement with dependent reactivation. It exits with status `0` after printing `=== demo complete ===`.
+The demo uses the real OTP runtime and prints deterministic, labeled sections for the typed key helpers, provider plus dependent `Call`, dynamic `Instantiate` child observed through a namespace-scoped dependent observer, namespace isolation, and replacement with dependent reactivation. It exits with status `0` after printing `=== demo complete ===`.
 
 ## Development
 
@@ -152,8 +152,9 @@ Project layout, in the spirit of the Gleam stdlib (one important type plus its o
 - `cane/key`: symbol identity and contracts — `Key`, opaque `Namespace`, `ScopedKey`, `KeySchema`, validation and scoping helpers.
 - `cane/symbol_table`: local dynamic-language-style environment — `Value`, `OperationHandler`, `Binding(value, operations)`, and opaque `SymbolTable` with its environment operations.
 - `cane/provider_index`: distributed routing and claims index — opaque `ProviderIndex(provider)`, `DependencyProviders(provider)`, claims/publication/resolution/withdrawal.
-- `cane/effect`: effect protocol and schema builder — `Effect`, `EffectOp`, `EffectAction`, `EffectFeedback`, `Undo`, opaque `ComponentId`, `ComponentSchema`, `SchemaBuilder`, `advance`, `provide`, `decode_outcome`, `register_undo`.
-- `cane/env`: environment — component registry, lifecycle, scheduling, and `ProviderIndex`.
+- `cane/component_id`: opaque component identity — `ComponentId`, opaque `Generator`, `new_generator`, `allocate`, `compare`, `format`; runtime-owned allocation with no integer conversion.
+- `cane/effect`: effect protocol and schema builder — `Effect`, `EffectOp`, `EffectAction`, `EffectFeedback`, `Undo`, `ComponentSchema`, `SchemaBuilder`, `advance`, `provide`, `decode_outcome`, `register_undo`.
+- `cane/env`: environment — component registry, lifecycle, scheduling, runtime-owned `ComponentId` allocation, and `ProviderIndex`.
 - `cane/component`: component actor — lifecycle phase, effect iterator, local `SymbolTable`, undo stack, dependency view.
 - `cane/core`: core orchestrator actor; `cane/protocol`: actor messages and cross-layer results/errors; `cane/supervisor`: fixed runtime supervision; `cane/demo`: human-runnable demo.
 - `src/cane/runtime/`: OTP actor boundary, opaque `process` facade, and thin Erlang FFI-only facilities. Domain modules and tests import `cane/runtime/process`; `cane/runtime/ffi` stays internal to `src/cane/runtime/`.

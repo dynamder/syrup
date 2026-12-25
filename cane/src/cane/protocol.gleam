@@ -1,6 +1,7 @@
 //// Actor message protocol and cross-layer result/error vocabulary.
 
-import cane/effect.{type ComponentId, type ComponentSchema}
+import cane/component_id.{type ComponentId}
+import cane/effect.{type ComponentSchema}
 import cane/key.{type Key}
 import cane/provider_index.{type DependencyProviders}
 import cane/runtime/process

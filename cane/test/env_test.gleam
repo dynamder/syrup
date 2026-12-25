@@ -1,8 +1,5 @@
+import cane/component_id.{type ComponentId}
 import cane/core
-import cane/effect.{
-  type ComponentId, component_id_from_int, component_id_successor,
-  initial_component_id,
-} as eff
 import cane/env
 import cane/key.{default_namespace, named_namespace}
 import cane/protocol
@@ -165,9 +162,7 @@ pub fn published_provider_tracks_active_provider_test() -> Nil {
 }
 
 pub fn lookup_invalidation_only_touches_involved_components_test() -> Nil {
-  let id1 = initial_component_id()
-  let id2 = component_id_successor(id1)
-  let id3 = component_id_successor(id2)
+  let assert [id1, id2, id3] = support.allocate_ids(3)
   assert !env.lookup_touched(id3, id1, Some(id2))
   assert env.lookup_touched(id2, id1, Some(id2))
   assert env.lookup_touched(id1, id1, Some(id2))
@@ -206,9 +201,8 @@ pub fn retired_active_provider_is_not_published_test() -> Result(
 }
 
 pub fn instantiate_parent_requires_serving_state_test() -> Nil {
-  let env0 = env.new()
   let handle = process.new_ref()
-  let assert Ok(missing_parent) = component_id_from_int(9)
+  let #(env0, missing_parent) = env.allocate_id(env.new())
   let assert Error(protocol.InstantiateFailed(rejected, None, _)) =
     env.validate_instantiate_parent(env0, missing_parent)
   assert rejected == missing_parent

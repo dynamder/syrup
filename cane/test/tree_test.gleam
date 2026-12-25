@@ -1,3 +1,4 @@
+import cane/component_id.{type ComponentId}
 import cane/core
 import cane/effect as eff
 import cane/protocol
@@ -14,7 +15,7 @@ import support
 fn instantiate_then_provide(
   tag: String,
   child: eff.ComponentSchema,
-  report: process.ActorRef(#(String, eff.ComponentId)),
+  report: process.ActorRef(#(String, ComponentId)),
   key: String,
   value: Dynamic,
 ) -> eff.Effect {
@@ -34,8 +35,8 @@ fn instantiate_then_provide(
 }
 
 fn collect_ids(
-  report: process.ActorRef(#(String, eff.ComponentId)),
-) -> #(eff.ComponentId, eff.ComponentId) {
+  report: process.ActorRef(#(String, ComponentId)),
+) -> #(ComponentId, ComponentId) {
   let first = receive_report(report)
   let second = receive_report(report)
   case first.0, second.0 {
@@ -46,16 +47,16 @@ fn collect_ids(
 }
 
 fn receive_report(
-  report: process.ActorRef(#(String, eff.ComponentId)),
-) -> #(String, eff.ComponentId) {
+  report: process.ActorRef(#(String, ComponentId)),
+) -> #(String, ComponentId) {
   let assert Ok(pair) = process.receive(report, 3000)
   pair
 }
 
 fn insert_tree(
   handle: core.CoreHandle,
-  report: process.ActorRef(#(String, eff.ComponentId)),
-) -> #(eff.ComponentId, eff.ComponentId, eff.ComponentId) {
+  report: process.ActorRef(#(String, ComponentId)),
+) -> #(ComponentId, ComponentId, ComponentId) {
   let grand =
     support.provides_schema("grand", [], [#("grand", dynamic.string("g"))])
   let child =
@@ -86,14 +87,14 @@ fn insert_tree(
   assert out.errors == []
   let parent_id = out.value
   let #(child_id, grand_id) = collect_ids(report)
-  assert eff.component_id_to_int(parent_id) < eff.component_id_to_int(child_id)
-  assert eff.component_id_to_int(child_id) < eff.component_id_to_int(grand_id)
+  assert parent_id != child_id
+  assert child_id != grand_id
   #(parent_id, child_id, grand_id)
 }
 
 fn assert_string_lookup(
   handle: core.CoreHandle,
-  caller: eff.ComponentId,
+  caller: ComponentId,
   key: String,
   expected: String,
 ) -> Nil {
@@ -105,7 +106,7 @@ fn assert_string_lookup(
 
 fn assert_unknown(
   handle: core.CoreHandle,
-  caller: eff.ComponentId,
+  caller: ComponentId,
   key: String,
 ) -> Nil {
   let assert Error(error) = core.lookup(handle, caller, key)
@@ -150,7 +151,7 @@ fn blocking_run(
 }
 
 fn child_provider_schema(
-  report: process.ActorRef(#(String, eff.ComponentId)),
+  report: process.ActorRef(#(String, ComponentId)),
 ) -> eff.ComponentSchema {
   let grand =
     support.provides_schema("grand", [], [#("grand", dynamic.string("g"))])
@@ -169,7 +170,7 @@ fn child_provider_schema(
 
 fn parent_gate_effect(
   child: eff.ComponentSchema,
-  report: process.ActorRef(#(String, eff.ComponentId)),
+  report: process.ActorRef(#(String, ComponentId)),
   gate_report: process.ActorRef(process.ActorRef(Nil)),
 ) -> eff.Effect {
   let after_custom =
@@ -193,7 +194,7 @@ fn parent_gate_effect(
 
 fn parent_panic_effect(
   child: eff.ComponentSchema,
-  report: process.ActorRef(#(String, eff.ComponentId)),
+  report: process.ActorRef(#(String, ComponentId)),
   gate_report: process.ActorRef(process.ActorRef(Nil)),
 ) -> eff.Effect {
   let after_custom =
@@ -219,7 +220,7 @@ fn started_async(
   core_handle: core.CoreHandle,
   schema: eff.ComponentSchema,
   done: process.ActorRef(
-    Result(protocol.Outcome(eff.ComponentId), protocol.CoreError),
+    Result(protocol.Outcome(ComponentId), protocol.CoreError),
   ),
 ) -> Nil {
   let caller = start_caller()
@@ -526,7 +527,7 @@ pub fn child_crash_propagates_to_parent_test() -> Nil {
 
 fn await_removed(
   handle: core.CoreHandle,
-  caller: eff.ComponentId,
+  caller: ComponentId,
   key: String,
 ) -> List(protocol.EnvError) {
   let delay = process.new_ref()
@@ -535,7 +536,7 @@ fn await_removed(
 
 fn await_removed_loop(
   handle: core.CoreHandle,
-  caller: eff.ComponentId,
+  caller: ComponentId,
   key: String,
   delay: process.ActorRef(Nil),
   attempts: Int,
@@ -562,8 +563,8 @@ fn await_removed_loop(
 }
 
 fn collect_ids_single(
-  report: process.ActorRef(#(String, eff.ComponentId)),
-) -> eff.ComponentId {
+  report: process.ActorRef(#(String, ComponentId)),
+) -> ComponentId {
   let pair = receive_report(report)
   assert pair.0 == "child"
   pair.1

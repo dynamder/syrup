@@ -2,7 +2,8 @@
 //// resolution, and scheduling; it never stores binding values.
 
 import cane/component
-import cane/effect.{type ComponentId, type ComponentSchema}
+import cane/component_id.{type ComponentId}
+import cane/effect.{type ComponentSchema}
 import cane/env
 import cane/key.{type Key}
 import cane/protocol.{
@@ -304,13 +305,14 @@ fn start_insert(
   case env.validate_parent(state.env, parent) {
     Error(e) -> fail_client(state, reply, CoreEnvError(e))
     Ok(_) -> {
-      let id = env.next_id(state.env)
+      let #(env_with_id, id) = env.allocate_id(state.env)
+      let state = CoreState(..state, env: env_with_id)
       case launch(state, id, schema, parent) {
         Error(e) -> fail_client(state, reply, e)
         Ok(#(state, handle)) -> {
-          let #(next_env, added) =
-            env.add_component(state.env, parent, schema, handle)
-          let work = Settling(Inserting(reply, added))
+          let next_env =
+            env.insert_component(state.env, id, parent, schema, handle)
+          let work = Settling(Inserting(reply, id))
           schedule(CoreState(..state, env: next_env, work: work))
         }
       }
@@ -368,16 +370,17 @@ fn instantiate_from_component(
       state
     }
     Ok(_) -> {
-      let id = env.next_id(state.env)
+      let #(env_with_id, id) = env.allocate_id(state.env)
+      let state = CoreState(..state, env: env_with_id)
       case launch(state, id, schema, Some(parent)) {
         Error(e) -> {
           process.send(reply, Error(e))
           state
         }
         Ok(#(state, handle)) -> {
-          let #(next_env, added) =
-            env.add_component(state.env, Some(parent), schema, handle)
-          process.send(reply, Ok(added))
+          let next_env =
+            env.insert_component(state.env, id, Some(parent), schema, handle)
+          process.send(reply, Ok(id))
           kick_settle(CoreState(..state, env: next_env))
         }
       }

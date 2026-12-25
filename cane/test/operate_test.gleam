@@ -1,3 +1,4 @@
+import cane/component_id.{type ComponentId}
 import cane/core
 import cane/effect as eff
 import cane/protocol
@@ -493,7 +494,7 @@ pub fn call_timeout_kills_provider_and_discards_late_write_test() -> Nil {
 
 fn has_component_crash(
   errors: List(protocol.EnvError),
-  id: eff.ComponentId,
+  id: ComponentId,
 ) -> Bool {
   list.any(errors, fn(error: protocol.EnvError) -> Bool {
     case error {
@@ -506,7 +507,7 @@ fn has_component_crash(
 fn await_crash_errors(
   handle: core.CoreHandle,
   errors: List(protocol.EnvError),
-  provider_id: eff.ComponentId,
+  provider_id: ComponentId,
   attempts: Int,
 ) -> List(protocol.EnvError) {
   case has_component_crash(errors, provider_id) || attempts <= 0 {

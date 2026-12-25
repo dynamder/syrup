@@ -1,10 +1,10 @@
 //// Pure environment registry, claims, dependency resolution, and scheduling.
 
 import cane/component
-import cane/effect.{
-  type ComponentId, type ComponentSchema, component_id_successor,
-  component_id_to_int, initial_component_id,
+import cane/component_id.{
+  type ComponentId, type Generator, allocate, compare, format, new_generator,
 }
+import cane/effect.{type ComponentSchema}
 import cane/key.{type Key, type Namespace}
 import cane/protocol.{
   type EnvError, type EnvState, InstantiateFailed, Stable, UnknownComponent,
@@ -15,7 +15,6 @@ import cane/provider_index.{
   new_providers, publish, resolve, withdraw_provider,
 }
 import gleam/dict.{type Dict}
-import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/order
@@ -58,7 +57,7 @@ pub opaque type Env {
     state: EnvState,
     entries: Dict(ComponentId, Entry),
     providers: ProviderIndex(ComponentId),
-    next_id: ComponentId,
+    ids: Generator,
   )
 }
 
@@ -74,7 +73,7 @@ pub fn new() -> Env {
     state: Stable,
     entries: dict.new(),
     providers: new_providers(),
-    next_id: initial_component_id(),
+    ids: new_generator(),
   )
 }
 
@@ -82,8 +81,33 @@ pub fn state(env: Env) -> EnvState {
   env.state
 }
 
-pub fn next_id(env: Env) -> ComponentId {
-  env.next_id
+/// Allocates the next runtime id without inserting a component; pair with
+/// `insert_component` once the actor for that id starts.
+pub fn allocate_id(env: Env) -> #(Env, ComponentId) {
+  let #(id, ids) = allocate(env.ids)
+  #(Env(..env, ids: ids), id)
+}
+
+/// Inserts a component using an id previously returned by `allocate_id`.
+pub fn insert_component(
+  env: Env,
+  id: ComponentId,
+  parent: Option(ComponentId),
+  schema: ComponentSchema,
+  handle: component.ComponentHandle,
+) -> Env {
+  let e =
+    Entry(
+      handle: handle,
+      parent: parent,
+      schema: schema,
+      life: LifecycleInactive,
+      retired: False,
+      blocked: None,
+      pending: PendingNone,
+      committed_view: dict.new(),
+    )
+  Env(..env, state: Unstable, entries: dict.insert(env.entries, id, e))
 }
 
 pub fn validate_parent(
@@ -130,33 +154,15 @@ pub fn validate_instantiate_parent(
   }
 }
 
+/// Allocates an id and inserts a component entry for an existing handle.
 pub fn add_component(
   env: Env,
   parent: Option(ComponentId),
   schema: ComponentSchema,
   handle: component.ComponentHandle,
 ) -> #(Env, ComponentId) {
-  let id = env.next_id
-  let e =
-    Entry(
-      handle: handle,
-      parent: parent,
-      schema: schema,
-      life: LifecycleInactive,
-      retired: False,
-      blocked: None,
-      pending: PendingNone,
-      committed_view: dict.new(),
-    )
-  let entries = dict.insert(env.entries, id, e)
-  let env =
-    Env(
-      ..env,
-      state: Unstable,
-      entries: entries,
-      next_id: component_id_successor(id),
-    )
-  #(env, id)
+  let #(env, id) = allocate_id(env)
+  #(insert_component(env, id, parent, schema, handle), id)
 }
 
 pub fn mark_retired(env: Env, id: ComponentId) -> Result(Env, EnvError) {
@@ -333,11 +339,7 @@ pub fn component_namespace(
 
 pub fn plan(env: Env) -> #(Env, List(Action)) {
   let #(env, stops) = drop_retired(env)
-  let ids =
-    dict.keys(env.entries)
-    |> list.sort(fn(a: ComponentId, b: ComponentId) -> order.Order {
-      int.compare(component_id_to_int(a), component_id_to_int(b))
-    })
+  let ids = dict.keys(env.entries) |> list.sort(compare)
   let #(env, actions) =
     list.fold(
       ids,
@@ -381,9 +383,7 @@ fn fingerprint(view: DependencyProviders(ComponentId)) -> String {
       string.compare(a.0, b.0)
     },
   )
-  |> list.map(fn(e: #(Key, ComponentId)) -> String {
-    e.0 <> "=" <> int.to_string(component_id_to_int(e.1))
-  })
+  |> list.map(fn(e: #(Key, ComponentId)) -> String { e.0 <> "=" <> format(e.1) })
   |> string.join(",")
 }
 

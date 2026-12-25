@@ -1,4 +1,5 @@
 import cane/component
+import cane/component_id
 import cane/effect as eff
 import cane/key.{type Key}
 import cane/protocol
@@ -9,7 +10,7 @@ import gleam/list
 import gleam/option.{None}
 
 pub fn start_component(
-  id: eff.ComponentId,
+  id: component_id.ComponentId,
   schema: eff.ComponentSchema,
   core: process.ActorRef(protocol.CoreMessage),
 ) -> component.ComponentHandle {
@@ -130,6 +131,24 @@ pub fn custom_then_provide_effect(
   eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
     #(eff.Next(eff.RunCustom(run)), after_custom)
   })
+}
+
+pub fn allocate_ids(count: Int) -> List(component_id.ComponentId) {
+  allocate_ids_loop(component_id.new_generator(), count, [])
+}
+
+fn allocate_ids_loop(
+  generator: component_id.Generator,
+  remaining: Int,
+  acc: List(component_id.ComponentId),
+) -> List(component_id.ComponentId) {
+  case remaining <= 0 {
+    True -> list.reverse(acc)
+    False -> {
+      let #(id, next) = component_id.allocate(generator)
+      allocate_ids_loop(next, remaining - 1, [id, ..acc])
+    }
+  }
 }
 
 pub fn call_effect(key: Key) -> eff.Effect {

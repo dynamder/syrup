@@ -2,7 +2,8 @@
 //// table, undo stack, and dependency providers. Core coordinates it through
 //// async messages.
 
-import cane/effect.{type ComponentId} as eff
+import cane/component_id.{type ComponentId}
+import cane/effect as eff
 import cane/key.{type Key}
 import cane/protocol.{
   type CoreError, type EnvError, CallFailed, CallProviderMissing,
