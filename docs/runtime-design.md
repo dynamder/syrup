@@ -368,7 +368,7 @@ BEAM 函数是一等值，可放消息/结构；但跨节点需模块已加载�
 - `provider_index.gleam`：分布式路由与 claims 索引 — opaque `ProviderIndex(provider)`、依赖 provider 映射别名 `DependencyProviders(provider)`、`new_providers/claim/publish/withdraw_provider/resolve/is_published`。
 - `component_id.gleam`：不透明组件身份与运行时拥有的 id 分配 — opaque `ComponentId`、opaque `Generator`、`new_generator/allocate/compare/format`；只能通过生成器分配，无 `Int` 互转，`format` 仅用于显示，`compare` 用于确定性排序。
 - `effect.gleam`：effect 协议与 schema 构建 — `Effect/EffectOp（Provide/Call/Instantiate/RunCustom/Done/Abort）/EffectFeedback/Undo`、`ComponentSchema`、`SchemaBuilder`、`advance/provide/decode_outcome/register_undo`。
-- `flow.gleam`：用户侧 effect 流程 — `AstNode（Op/Raw/Branch/Loop）`、管道辅助 `op/raw/branch/loop`、`run`；节点是惰性描述，每次推进只产出一个 op。
+- `yield.gleam`：组件 body 协程形状 — opaque `Handle`、`run`、`yield`；body 跑在 worker 进程里，每次 `yield` 交给内核一个 op，正常返回等价于 `eff.Done`。
 - `component_schema.gleam`：用户侧 schema 声明层 — `new/in_namespace/requires/provides/operation/start/build` 与 `read/write` handler；纯委托 `effect.gleam` 的 `SchemaBuilder`。
 - `env.gleam`：Environment — `EnvState`、组件 registry、生命周期与调度、运行时拥有的 id 分配、`ProviderIndex`。
 - `component.gleam`：组件 actor — 生命周期阶段、effect 迭代、本地 `SymbolTable`、undo 栈、committed dependency providers。

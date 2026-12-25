@@ -26,12 +26,17 @@ Cane is a Gleam component runtime built on a layered lifecycle state machine and
 
 ## Writing components
 
-`cane/component_schema` is the user-side declaration layer: it assembles a `ComponentSchema` from `KeySchema` contracts and delegates every field to the kernel `eff.schema` builder. `cane/flow` describes the component body as a lazy `AstNode` passed to `component_schema.start`; a builder without `start` completes immediately with `eff.Done`.
+`cane/component_schema` is the user-side declaration layer: it assembles a `ComponentSchema` from `KeySchema` contracts and delegates every field to the kernel `eff.schema` builder. `cs.start(body)` registers a coroutine body of type `fn(yield.Handle) -> Nil`; a builder without `start` completes immediately with `eff.Done`.
 
-- `flow.Op(op)` emits one `eff.EffectOp`; `flow.Raw(effect)` hands the step over to a handwritten `eff.Effect`.
-- `flow.op(node, op)` and `flow.raw(node, effect)` append the next step after `node` in order, dropping intermediate feedback.
-- `flow.branch(node, decide)` runs `node` and chooses the next `AstNode` from its feedback.
-- `flow.loop(body, stop)` repeats `body` until `stop` returns `True`, handing the last feedback to the continuation.
+`cane/yield` gives the component body coroutine shape:
+
+- The body is an ordinary Gleam function: use `case`, recursion, and higher-order helpers freely.
+- `yield(handle, fn() { op })` takes a lazy thunk, evaluates it in the body worker process, hands the kernel exactly one `eff.EffectOp`, and returns the kernel feedback.
+- Returning normally from the body is an implicit `eff.Done`. After a terminal `eff.Done` or `eff.Abort` op, `yield` never returns because the worker stops itself.
+- `yield` has no undo parameter. Put author compensation for a custom op inside its `eff.RunCustom` closure using `eff.register_undo(fn() -> Nil)`; the closure sees the effect result and runs only if that custom op was committed. Calling `eff.register_undo` directly in the body is ineffective, because the undo stack is collected only from the `RunCustom` worker.
+- `Provide`, `Call`, and `Instantiate` are inverted automatically by the kernel; authors only register compensation for their own `RunCustom` effects.
+- Timeouts are fixed constants: a step must arrive within `step_timeout_ms` (3000 ms, which is also the Stop latency bound while the body is busy), kernel feedback within `feedback_timeout_ms` (30000 ms), and worker startup within `handshake_timeout_ms` (5000 ms). Each loaded component keeps two processes resident: the component actor and its body worker.
+- The undo stack lives in the component actor; if that actor itself crashes, the undo stack is lost and a live body worker can outlive it until its feedback timeout.
 - `component_schema.read(respond)` keeps the binding value and returns `respond`'s outcome; `component_schema.write(update)` replaces the binding value.
 
 ### Minimal example
@@ -40,11 +45,11 @@ Cane is a Gleam component runtime built on a layered lifecycle state machine and
 import cane/component_schema as cs
 import cane/core
 import cane/effect as eff
-import cane/flow
 import cane/key
+import cane/yield.{type Handle, yield}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
-import gleam/option.{Some}
+import gleam/option.{None, Some}
 
 fn decode_string(value: Dynamic) -> Result(String, String) {
   case decode.run(value, decode.string) {
@@ -61,7 +66,10 @@ pub fn main() -> Nil {
   let provider =
     cs.new("greeter")
     |> cs.provides([greeting])
-    |> cs.start(flow.Op(eff.provide(greeting, "hello")))
+    |> cs.start(fn(handle: Handle) {
+      let _ = yield(handle, fn() { eff.provide(greeting, "hello") })
+      Nil
+    })
     |> cs.build()
 
   let assert Ok(inserted) = core.insert(runtime, None, provider)
@@ -158,7 +166,7 @@ Project layout, in the spirit of the Gleam stdlib (one important type plus its o
 - `cane/provider_index`: distributed routing and claims index — opaque `ProviderIndex(provider)`, `DependencyProviders(provider)`, claims/publication/resolution/withdrawal.
 - `cane/component_id`: opaque component identity — `ComponentId`, opaque `Generator`, `new_generator`, `allocate`, `compare`, `format`; runtime-owned allocation with no integer conversion.
 - `cane/effect`: effect protocol and schema builder — `Effect`, `EffectOp`, `EffectFeedback`, `Undo`, `ComponentSchema`, `SchemaBuilder`, `advance`, `provide`, `decode_outcome`, `register_undo`.
-- `cane/flow`: user-side effect flow — `AstNode` (`Op`, `Raw`, `Branch`, `Loop`), pipe helpers `op`, `raw`, `branch`, `loop`, and `run`.
+- `cane/yield`: coroutine-shaped component body — opaque `Handle`, `yield`, and `run`; the body runs in a worker process and each `yield` hands the kernel one op.
 - `cane/component_schema`: user-side schema declaration layer — `new`, `in_namespace`, `requires`, `provides`, `operation`, `start`, `build`, `read`, `write`; delegates to `eff.schema`.
 - `cane/env`: environment — component registry, lifecycle, scheduling, runtime-owned `ComponentId` allocation, and `ProviderIndex`.
 - `cane/component`: component actor — lifecycle phase, effect iterator, local `SymbolTable`, undo stack, committed dependency providers.

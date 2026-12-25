@@ -4,13 +4,13 @@ import cane/component_id
 import cane/component_schema as cs
 import cane/core
 import cane/effect as eff
-import cane/flow
 import cane/key.{
   type KeySchema, default_namespace, key_schema, named_namespace,
   namespace_label,
 }
 import cane/runtime/process
 import cane/symbol_table.{type Value}
+import cane/yield.{type Handle, yield}
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/option.{None, Some}
@@ -34,7 +34,10 @@ fn value_provider(schema: KeySchema, value: a) -> eff.ComponentSchema {
   cs.new("provider-" <> namespace_label(schema.namespace) <> "-" <> schema.name)
   |> cs.in_namespace(schema.namespace)
   |> cs.provides([schema])
-  |> cs.start(flow.Op(eff.provide(schema, value)))
+  |> cs.start(fn(handle: Handle) -> Nil {
+    let _ = yield(handle, fn() { eff.provide(schema, value) })
+    Nil
+  })
   |> cs.build()
 }
 
@@ -54,7 +57,10 @@ fn read_provider(
       Ok(current)
     }),
   )
-  |> cs.start(flow.Op(eff.provide(schema, value)))
+  |> cs.start(fn(handle: Handle) -> Nil {
+    let _ = yield(handle, fn() { eff.provide(schema, value) })
+    Nil
+  })
   |> cs.build()
 }
 
@@ -63,15 +69,20 @@ fn observer(service: KeySchema, observed: KeySchema) -> eff.ComponentSchema {
   |> cs.in_namespace(observed.namespace)
   |> cs.requires([service])
   |> cs.provides([observed])
-  |> cs.start(
-    flow.Op(eff.Call(service.name, "get", dynamic.nil()))
-    |> flow.branch(fn(last) {
-      case eff.decode_outcome(decode_string, last) {
-        Ok(text) -> flow.Op(eff.provide(observed, text))
-        Error(_) -> flow.Op(eff.Abort)
+  |> cs.start(fn(handle: Handle) -> Nil {
+    let feedback =
+      yield(handle, fn() { eff.Call(service.name, "get", dynamic.nil()) })
+    case eff.decode_outcome(decode_string, feedback) {
+      Ok(text) -> {
+        let _ = yield(handle, fn() { eff.provide(observed, text) })
+        Nil
       }
-    }),
-  )
+      Error(_) -> {
+        let _ = yield(handle, fn() { eff.Abort })
+        Nil
+      }
+    }
+  })
   |> cs.build()
 }
 
@@ -80,18 +91,19 @@ fn instantiate_child(
   report: process.ActorRef(String),
 ) -> eff.ComponentSchema {
   cs.new("parent")
-  |> cs.start(
-    flow.Op(eff.Instantiate(child))
-    |> flow.branch(fn(last) {
-      case last {
-        eff.Component(child_id) -> {
-          process.send(report, component_id.format(child_id))
-          flow.Op(eff.Done)
-        }
-        _ -> flow.Op(eff.Abort)
+  |> cs.start(fn(handle: Handle) -> Nil {
+    let feedback = yield(handle, fn() { eff.Instantiate(child) })
+    case feedback {
+      eff.Component(child_id) -> {
+        process.send(report, component_id.format(child_id))
+        Nil
       }
-    }),
-  )
+      _ -> {
+        let _ = yield(handle, fn() { eff.Abort })
+        Nil
+      }
+    }
+  })
   |> cs.build()
 }
 
