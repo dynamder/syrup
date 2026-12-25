@@ -14,9 +14,8 @@ import cane/protocol.{
 import cane/provider_index.{type DependencyProviders}
 import cane/runtime/actor as rt
 import cane/runtime/process
-import cane/symbol_table.{type SymbolTable, type Value}
+import cane/symbol_table.{type OperationArg, type SymbolTable, type Value}
 import gleam/dict
-import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
@@ -240,7 +239,7 @@ fn handle_call(
   state: ActorState,
   key: Key,
   op: String,
-  arg: Dynamic,
+  arg: OperationArg,
   next: eff.Effect,
 ) -> ActorState {
   case dict.get(state.committed_dependency_providers, key) {
@@ -257,7 +256,7 @@ fn call_own_or_missing(
   state: ActorState,
   key: Key,
   op: String,
-  arg: Dynamic,
+  arg: OperationArg,
   next: eff.Effect,
 ) -> ActorState {
   case list.contains(state.schema.provides, key) {
@@ -270,7 +269,7 @@ fn own_call(
   state: ActorState,
   key: Key,
   op: String,
-  arg: Dynamic,
+  arg: OperationArg,
   next: eff.Effect,
 ) -> ActorState {
   case symbol_table.call(state.bindings, key, op, arg) {
@@ -289,7 +288,7 @@ fn foreign_call(
   provider: ComponentId,
   key: Key,
   op: String,
-  arg: Dynamic,
+  arg: OperationArg,
   next: eff.Effect,
 ) -> ActorState {
   case provider_handle(state.core, provider) {
@@ -334,7 +333,7 @@ fn provider_call(
   state: ActorState,
   key: Key,
   op: String,
-  arg: Dynamic,
+  arg: OperationArg,
 ) -> #(ActorState, protocol.CallResult) {
   case state.phase {
     Active ->

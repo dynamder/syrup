@@ -8,7 +8,9 @@ import cane/key.{
   namespace_label,
 }
 import cane/runtime/process
-import cane/symbol_table.{type OperationHandler, type Value}
+import cane/symbol_table.{
+  type OperationArg, type OperationHandler, type OperationOutcome, type Value,
+}
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some}
@@ -54,8 +56,8 @@ fn read_handler(
   report: process.ActorRef(String),
   tag: String,
 ) -> OperationHandler {
-  fn(_arg: dynamic.Dynamic, current: Option(Value)) -> Result(
-    #(Value, Value),
+  fn(_arg: OperationArg, current: Option(Value)) -> Result(
+    #(Value, OperationOutcome),
     String,
   ) {
     process.send(report, tag)

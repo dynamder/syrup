@@ -5,11 +5,20 @@ import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/option.{type Option, Some}
 
+/// Value bound to a symbol; the kernel never interprets it.
 pub type Value =
   Dynamic
 
+/// Argument an operation handler receives; the kernel never interprets it.
+pub type OperationArg =
+  Dynamic
+
+/// What an operation handler returns to the caller; never stored as a binding value.
+pub type OperationOutcome =
+  Dynamic
+
 pub type OperationHandler =
-  fn(Dynamic, Option(Value)) -> Result(#(Value, Dynamic), String)
+  fn(OperationArg, Option(Value)) -> Result(#(Value, OperationOutcome), String)
 
 pub type Binding {
   Binding(value: Value, operations: Dict(String, OperationHandler))
@@ -91,8 +100,8 @@ pub fn call(
   table: SymbolTable,
   key: Key,
   op: String,
-  arg: Dynamic,
-) -> Result(#(SymbolTable, Option(Value), Dynamic), String) {
+  arg: OperationArg,
+) -> Result(#(SymbolTable, Option(Value), OperationOutcome), String) {
   case dict.get(table.bindings, key) {
     Error(_) -> Error("binding missing")
     Ok(binding) ->

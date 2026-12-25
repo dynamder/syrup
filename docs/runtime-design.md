@@ -49,8 +49,14 @@ pub type KeySchema {
 pub type Value =
   Dynamic
 
+pub type OperationArg =
+  Dynamic
+
+pub type OperationOutcome =
+  Dynamic
+
 pub type OperationHandler =
-  fn(Dynamic, Option(Value)) -> Result(#(Value, Dynamic), String)
+  fn(OperationArg, Option(Value)) -> Result(#(Value, OperationOutcome), String)
 
 pub type Binding {
   Binding(value: Value, operations: Dict(String, OperationHandler))
@@ -78,7 +84,7 @@ pub opaque type ProviderIndex(provider) {
 - `cane/symbol_table`：本地环境 `Key -> Binding(value, operations)`，提供真实环境操作：`empty`、`bind`（拒绝重复 key）、`unbind`、`get`、`value`、`has_key`、`keys`（任意顺序，调用方按需排序）、`rebind_value`、`call`。
 - `cane/provider_index`：按 `ScopedKey` 管理 claims、已发布 provider 索引和依赖解析的通用 `ProviderIndex(provider)`，提供 `new_providers`、`claim`、`publish`、`withdraw_provider`、`resolve`、`is_published`；同时定义依赖 provider 映射别名 `DependencyProviders(provider)`（`Dict(Key, provider)`，将组件声明的依赖 key 映射到 provider 组件 id）。provider 类型参数化以避免与 `effect` 循环依赖。它不存储 binding。
 
-`symbol_table.call(table, key, op, arg)` 在绑定上按 `op` 取 handler 并以 `handler(arg, Some(current_value))` 调用，成功时返回更新后的表、`Some(previous_value)` 与 outcome；缺失绑定、未知操作或 handler 返回 `Error` 都显式暴露为 `Error`。handler panic 不被捕获，仍会崩溃 provider actor，以保留 DOWN 语义。`rebind_value(table, key, value)` 只替换已有绑定的值并保留 operations，绑定缺失时显式报错。移除绑定由 `unbind(table, key)` 负责。
+`symbol_table.call(table, key, op, arg)` 在绑定上按 `op` 取 handler 并以 `handler(arg, Some(current_value))` 调用，成功时返回更新后的表、`Some(previous_value)` 与 outcome；缺失绑定、未知操作或 handler 返回 `Error` 都显式暴露为 `Error`。handler panic 不被捕获，仍会崩溃 provider actor，以保留 DOWN 语义。`rebind_value(table, key, value)` 只替换已有绑定的值并保留 operations，绑定缺失时显式报错。移除绑定由 `unbind(table, key)` 负责。handler 签名中的 `OperationArg` 与 `OperationOutcome` 都是 `Dynamic` 的类型别名，只用于标明意图：入参、绑定值与回给调用者的 outcome 三者不可互换，outcome 永不作为 key 的值存储。
 
 ### 1.2 所有权与全局视图
 

@@ -3,7 +3,7 @@
 import cane/component_id.{type ComponentId}
 import cane/key.{type Key, type KeySchema, type Namespace, default_namespace}
 import cane/runtime/process
-import cane/symbol_table.{type OperationHandler, type Value}
+import cane/symbol_table.{type OperationArg, type OperationHandler, type Value}
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/option.{type Option}
@@ -31,7 +31,7 @@ pub type Effect {
 
 pub type EffectOp {
   Provide(key: Key, value: Value)
-  Call(key: Key, op: String, arg: Dynamic)
+  Call(key: Key, op: String, arg: OperationArg)
   Instantiate(schema: ComponentSchema)
   RunCustom(run: Custom)
   Done

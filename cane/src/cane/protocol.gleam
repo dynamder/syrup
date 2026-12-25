@@ -5,7 +5,7 @@ import cane/effect.{type ComponentSchema}
 import cane/key.{type Key}
 import cane/provider_index.{type DependencyProviders}
 import cane/runtime/process
-import cane/symbol_table.{type Value}
+import cane/symbol_table.{type OperationArg, type OperationOutcome, type Value}
 import gleam/option.{type Option}
 
 pub const request_timeout_ms = 5000
@@ -48,7 +48,7 @@ pub type Outcome(a) {
 }
 
 pub type CallResult =
-  Result(#(Option(Value), Value), String)
+  Result(#(Option(Value), OperationOutcome), String)
 
 pub type CoreMessage {
   ClientRequestedComponentInsertion(
@@ -119,7 +119,7 @@ pub type ComponentMessage {
     reply: process.ActorRef(CallResult),
     key: Key,
     op: String,
-    arg: Value,
+    arg: OperationArg,
   )
   ComponentRequestedBindingRestore(
     reply: process.ActorRef(Result(Nil, String)),

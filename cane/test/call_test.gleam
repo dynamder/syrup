@@ -4,16 +4,16 @@ import cane/effect as eff
 import cane/protocol
 import cane/runtime/process
 import cane/supervisor
-import cane/symbol_table.{type Value}
-import gleam/dynamic.{type Dynamic}
+import cane/symbol_table.{type OperationArg, type OperationOutcome, type Value}
+import gleam/dynamic
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import support
 
 fn set_handler(
-  arg: Dynamic,
+  arg: OperationArg,
   _current: Option(Value),
-) -> Result(#(Value, Value), String) {
+) -> Result(#(Value, OperationOutcome), String) {
   case support.decode_string(arg) {
     Ok(text) -> Ok(#(dynamic.string(text), dynamic.string("set")))
     Error(_) -> Error("bad arg")
@@ -21,9 +21,9 @@ fn set_handler(
 }
 
 fn same_handler(
-  _arg: Dynamic,
+  _arg: OperationArg,
   current: Option(Value),
-) -> Result(#(Value, Value), String) {
+) -> Result(#(Value, OperationOutcome), String) {
   let value = case current {
     Some(current_value) -> current_value
     None -> dynamic.string("")
@@ -32,16 +32,16 @@ fn same_handler(
 }
 
 fn fail_handler(
-  _arg: Dynamic,
+  _arg: OperationArg,
   _current: Option(Value),
-) -> Result(#(Value, Value), String) {
+) -> Result(#(Value, OperationOutcome), String) {
   Error("rejected")
 }
 
 fn panic_handler(
-  _arg: Dynamic,
+  _arg: OperationArg,
   _current: Option(Value),
-) -> Result(#(Value, Value), String) {
+) -> Result(#(Value, OperationOutcome), String) {
   panic as "provider-boom"
 }
 
@@ -65,14 +65,14 @@ fn provider_schema(key: String, initial: String) -> eff.ComponentSchema {
   |> eff.build()
 }
 
-fn call_once(key: String, op: String, arg: Dynamic) -> eff.Effect {
+fn call_once(key: String, op: String, arg: OperationArg) -> eff.Effect {
   support.once(eff.Call(key:, op:, arg:))
 }
 
 fn call_record_outcome(
   key: String,
   op: String,
-  arg: Dynamic,
+  arg: OperationArg,
   outcome_key: String,
 ) -> eff.Effect {
   let after =
@@ -92,9 +92,9 @@ fn call_record_outcome(
 
 fn provide_then_call(
   key: String,
-  initial: Dynamic,
+  initial: Value,
   op: String,
-  arg: Dynamic,
+  arg: OperationArg,
 ) -> eff.Effect {
   let remaining = support.once(eff.Call(key:, op:, arg:))
   eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
@@ -416,8 +416,8 @@ pub fn call_timeout_kills_provider_and_discards_late_write_test() -> Nil {
   let assert Ok(core_handle) = core.start()
   let started = process.new_ref()
   let late = process.new_ref()
-  let blocking = fn(_arg: Dynamic, _current: Option(Value)) -> Result(
-    #(Value, Value),
+  let blocking = fn(_arg: OperationArg, _current: Option(Value)) -> Result(
+    #(Value, OperationOutcome),
     String,
   ) {
     let gate = process.new_ref()

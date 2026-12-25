@@ -5,7 +5,7 @@ import cane/protocol
 import cane/runtime/actor as rt
 import cane/runtime/process
 import cane/supervisor
-import cane/symbol_table.{type Value}
+import cane/symbol_table.{type OperationArg, type OperationOutcome, type Value}
 import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -617,8 +617,8 @@ pub fn replace_preserves_parent_and_retires_with_parent_test() -> Nil {
 pub fn supervisor_stop_terminates_components_test() -> Nil {
   let assert Ok(supervised) = supervisor.start()
   let observed = process.new_ref()
-  let capture = fn(_arg: Dynamic, current: Option(Value)) -> Result(
-    #(Value, Value),
+  let capture = fn(_arg: OperationArg, current: Option(Value)) -> Result(
+    #(Value, OperationOutcome),
     String,
   ) {
     let owned = process.new_ref()

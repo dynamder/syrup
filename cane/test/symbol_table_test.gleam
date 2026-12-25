@@ -1,14 +1,16 @@
-import cane/symbol_table.{type OperationHandler, type Value}
+import cane/symbol_table.{
+  type OperationArg, type OperationHandler, type OperationOutcome, type Value,
+}
 import gleam/dict.{type Dict}
-import gleam/dynamic.{type Dynamic}
+import gleam/dynamic
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import support
 
 fn set_handler(
-  arg: Dynamic,
+  arg: OperationArg,
   _current: Option(Value),
-) -> Result(#(Value, Dynamic), String) {
+) -> Result(#(Value, OperationOutcome), String) {
   case support.decode_string(arg) {
     Ok(text) -> Ok(#(dynamic.string(text), dynamic.string("set")))
     Error(_) -> Error("bad arg")
@@ -16,9 +18,9 @@ fn set_handler(
 }
 
 fn read_handler(
-  _arg: Dynamic,
+  _arg: OperationArg,
   current: Option(Value),
-) -> Result(#(Value, Dynamic), String) {
+) -> Result(#(Value, OperationOutcome), String) {
   case current {
     Some(value) -> Ok(#(value, value))
     None -> Error("binding missing")
@@ -26,9 +28,9 @@ fn read_handler(
 }
 
 fn fail_handler(
-  _arg: Dynamic,
+  _arg: OperationArg,
   _current: Option(Value),
-) -> Result(#(Value, Dynamic), String) {
+) -> Result(#(Value, OperationOutcome), String) {
   Error("rejected")
 }
 
