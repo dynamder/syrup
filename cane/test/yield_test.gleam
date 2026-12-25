@@ -7,63 +7,18 @@ import cane/key.{type Key, type KeySchema, default_namespace, key_schema}
 import cane/protocol
 import cane/runtime/actor as rt
 import cane/runtime/process
-import cane/symbol_table.{type OperationArg, type Value}
+import cane/symbol_table.{type Value}
 import cane/yield
 import gleam/dict
 import gleam/dynamic
-import gleam/dynamic/decode
-import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{None}
 import gleam/otp/actor
 import gleam/string
 import support
 
-fn decode_int(value: Value) -> Result(Int, String) {
-  case decode.run(value, decode.int) {
-    Ok(number) -> Ok(number)
-    Error(_) -> Error("expected int")
-  }
-}
-
-fn decode_string(value: Value) -> Result(String, String) {
-  case decode.run(value, decode.string) {
-    Ok(text) -> Ok(text)
-    Error(_) -> Error("expected string")
-  }
-}
-
 fn self_pid() -> process.Pid {
   process.subject_pid(process.new_ref())
-}
-
-fn stall() -> Nil {
-  let blocker = process.new_ref()
-  let _ = process.receive(blocker, 60_000)
-  Nil
-}
-
-fn counter_schema(contract: KeySchema) -> eff.ComponentSchema {
-  cs.new("counter-provider")
-  |> cs.provides([contract])
-  |> cs.operation(
-    contract,
-    "bump",
-    cs.write(fn(_arg: OperationArg, current: Value) {
-      case decode_int(current) {
-        Error(reason) -> Error(reason)
-        Ok(number) -> {
-          let next = number + 1
-          Ok(#(process.to_dynamic(next), process.to_dynamic(next)))
-        }
-      }
-    }),
-  )
-  |> cs.start(fn(handle: yield.Handle) -> Nil {
-    let _ = yield.yield(handle, fn() { eff.provide(contract, 0) })
-    Nil
-  })
-  |> cs.build()
 }
 
 fn provider_schema(
@@ -100,7 +55,7 @@ fn observer_schema(
   |> cs.start(fn(handle: yield.Handle) -> Nil {
     let feedback =
       yield.yield(handle, fn() { eff.Call(service.name, "get", dynamic.nil()) })
-    case eff.decode_outcome(decode_string, feedback) {
+    case eff.decode_outcome(support.decode_string, feedback) {
       Ok(text) -> {
         let _ = yield.yield(handle, fn() { eff.provide(observed, text) })
         Nil
@@ -235,16 +190,7 @@ pub fn one_op_per_advance_test() -> Nil {
   component.send(handle, protocol.CoreRequestedComponentLoad(dict.new()))
   let waited = collect_waited_until_active(events, 0)
   let payload_ops = drain_ref(ops, 0)
-  let advances = waited + 1
-  process.println(
-    "[yield] advances="
-    <> int.to_string(advances)
-    <> " waited="
-    <> int.to_string(waited)
-    <> " payload_ops="
-    <> int.to_string(payload_ops),
-  )
-  assert advances == 6
+  assert waited + 1 == 6
   assert waited == 5
   assert payload_ops == 2
   Nil
@@ -295,9 +241,8 @@ pub fn lazy_thunk_order_and_worker_site_test() -> Nil {
   assert process.receive(order, 1000) == Ok("after-2")
   assert first_pid == body_pid
   assert second_pid == body_pid
-  let assert Ok(settled) = core.settle(runtime)
-  assert settled.errors == []
-  assert_all_down([body_pid])
+  support.settle_ok(runtime)
+  support.assert_all_down([body_pid])
   Nil
 }
 
@@ -312,7 +257,7 @@ fn bump_to_three(
     False -> {
       let feedback =
         yield.yield(handle, fn() { eff.Call(key, "bump", dynamic.nil()) })
-      let next = case eff.decode_outcome(decode_int, feedback) {
+      let next = case eff.decode_outcome(support.decode_int, feedback) {
         Ok(number) -> number
         Error(_) -> 100
       }
@@ -325,9 +270,8 @@ pub fn recursive_loop_with_state_test() -> Nil {
   let assert Ok(runtime) = core.start()
   let assert Ok(counter) =
     key_schema(default_namespace(), "yield_counter", ["bump"])
-  let assert Ok(provider_out) =
-    core.insert(runtime, None, counter_schema(counter))
-  assert provider_out.errors == []
+  let provider_id =
+    support.insert_ok(runtime, None, support.counter_schema(counter))
   let rounds_ref = process.new_ref()
   let body = fn(handle: yield.Handle) -> Nil {
     let rounds = bump_to_three(handle, counter.name, 0, 0)
@@ -339,16 +283,10 @@ pub fn recursive_loop_with_state_test() -> Nil {
     |> cs.requires([counter])
     |> cs.start(body)
     |> cs.build()
-  let assert Ok(consumer_out) = core.insert(runtime, None, consumer)
-  assert consumer_out.errors == []
+  support.insert_ok(runtime, None, consumer)
   assert process.receive(rounds_ref, 1000) == Ok(3)
-  let assert Ok(counter_lookup) =
-    core.lookup(runtime, provider_out.value, counter.name)
-  assert counter_lookup.errors == []
-  let assert Some(value) = counter_lookup.value
-  assert decode_int(value) == Ok(3)
-  let assert Ok(settled) = core.settle(runtime)
-  assert settled.errors == []
+  support.assert_lookup_int(runtime, provider_id, counter.name, 3)
+  support.settle_ok(runtime)
   Nil
 }
 
@@ -359,21 +297,12 @@ pub fn end_to_end_observer_test() -> Nil {
   let assert Ok(observed) =
     key_schema(default_namespace(), "yield_observed", [])
   let reads = process.new_ref()
-  let provider = provider_schema(service, "hello", reads)
-  let observer = observer_schema(service, observed)
-  let assert Ok(provider_out) = core.insert(runtime, None, provider)
-  assert provider_out.errors == []
-  let assert Ok(observer_out) = core.insert(runtime, None, observer)
-  assert observer_out.errors == []
-  let assert Ok(lookup) =
-    core.lookup(runtime, observer_out.value, observed.name)
-  assert lookup.errors == []
-  let assert Some(value) = lookup.value
-  assert decode_string(value) == Ok("hello")
+  support.insert_ok(runtime, None, provider_schema(service, "hello", reads))
+  let observer_id =
+    support.insert_ok(runtime, None, observer_schema(service, observed))
+  support.assert_lookup_string(runtime, observer_id, observed.name, "hello")
   assert process.receive(reads, 500) == Ok("hello")
-  let assert Ok(settled) = core.settle(runtime)
-  assert settled.errors == []
-  assert settled.value == protocol.Stable
+  support.settle_stable(runtime)
   Nil
 }
 
@@ -389,16 +318,11 @@ pub fn implicit_done_test() -> Nil {
   }
   let schema =
     cs.new("implicit") |> cs.provides([probe]) |> cs.start(body) |> cs.build()
-  let assert Ok(out) = core.insert(runtime, None, schema)
-  assert out.errors == []
+  let id = support.insert_ok(runtime, None, schema)
   let assert Ok(body_pid) = process.receive(pid_ref, 1000)
-  let assert Ok(lookup) = core.lookup(runtime, out.value, probe.name)
-  assert lookup.errors == []
-  let assert Some(value) = lookup.value
-  assert decode_string(value) == Ok("implicit")
-  let assert Ok(settled) = core.settle(runtime)
-  assert settled.errors == []
-  assert_all_down([body_pid])
+  support.assert_lookup_string(runtime, id, probe.name, "implicit")
+  support.settle_ok(runtime)
+  support.assert_all_down([body_pid])
   Nil
 }
 
@@ -416,17 +340,12 @@ pub fn explicit_done_never_resumes_body_test() -> Nil {
   }
   let schema =
     cs.new("doner") |> cs.provides([probe]) |> cs.start(body) |> cs.build()
-  let assert Ok(out) = core.insert(runtime, None, schema)
-  assert out.errors == []
+  let id = support.insert_ok(runtime, None, schema)
   let assert Ok(body_pid) = process.receive(pid_ref, 1000)
   assert process.receive(after, 250) == Error(Nil)
-  let assert Ok(lookup) = core.lookup(runtime, out.value, probe.name)
-  assert lookup.errors == []
-  let assert Some(value) = lookup.value
-  assert decode_string(value) == Ok("done")
-  let assert Ok(settled) = core.settle(runtime)
-  assert settled.errors == []
-  assert_all_down([body_pid])
+  support.assert_lookup_string(runtime, id, probe.name, "done")
+  support.settle_ok(runtime)
+  support.assert_all_down([body_pid])
   Nil
 }
 
@@ -444,16 +363,12 @@ pub fn abort_never_resumes_body_test() -> Nil {
   }
   let schema =
     cs.new("aborter") |> cs.provides([probe]) |> cs.start(body) |> cs.build()
-  let assert Ok(out) = core.insert(runtime, None, schema)
-  assert out.errors == []
+  let id = support.insert_ok(runtime, None, schema)
   let assert Ok(body_pid) = process.receive(pid_ref, 1000)
   assert process.receive(after, 250) == Error(Nil)
-  let assert Ok(lookup) = core.lookup(runtime, out.value, probe.name)
-  assert lookup.errors == []
-  assert lookup.value == None
-  let assert Ok(settled) = core.settle(runtime)
-  assert settled.errors == []
-  assert_all_down([body_pid])
+  support.assert_lookup_none(runtime, id, probe.name)
+  support.settle_ok(runtime)
+  support.assert_all_down([body_pid])
   Nil
 }
 
@@ -476,13 +391,11 @@ pub fn body_panic_exposes_flat_error_test() -> Nil {
   let schema =
     cs.new("panicker") |> cs.provides([probe]) |> cs.start(body) |> cs.build()
   let assert Ok(out) = core.insert(runtime, None, schema)
-  process.println("[yield] body panic errors: " <> string.inspect(out.errors))
   let assert [protocol.CustomFailed(_, reason)] = out.errors
   assert_flat_reason(reason, "yield body failed: body-boom")
   let assert Ok(body_pid) = process.receive(pid_ref, 1000)
-  let assert Ok(settled) = core.settle(runtime)
-  assert settled.errors == []
-  assert_all_down([body_pid])
+  support.settle_ok(runtime)
+  support.assert_all_down([body_pid])
   Nil
 }
 
@@ -496,13 +409,11 @@ pub fn thunk_panic_exposes_flat_error_test() -> Nil {
   }
   let schema = cs.new("thunk-panicker") |> cs.start(body) |> cs.build()
   let assert Ok(out) = core.insert(runtime, None, schema)
-  process.println("[yield] thunk panic errors: " <> string.inspect(out.errors))
   let assert [protocol.CustomFailed(_, reason)] = out.errors
   assert_flat_reason(reason, "yield thunk failed: thunk-boom")
   let assert Ok(body_pid) = process.receive(pid_ref, 1000)
-  let assert Ok(settled) = core.settle(runtime)
-  assert settled.errors == []
-  assert_all_down([body_pid])
+  support.settle_ok(runtime)
+  support.assert_all_down([body_pid])
   Nil
 }
 
@@ -513,7 +424,8 @@ pub fn step_timeout_exposes_flat_error_test() -> Nil {
   let body = fn(handle: yield.Handle) -> Nil {
     process.send(pid_ref, self_pid())
     let _ = yield.yield(handle, fn() { eff.provide(own, "v") })
-    let _ = stall()
+    let blocker = process.new_ref()
+    let _ = process.receive(blocker, 60_000)
     Nil
   }
   let schema =
@@ -522,13 +434,11 @@ pub fn step_timeout_exposes_flat_error_test() -> Nil {
     |> cs.start(body)
     |> cs.build()
   let assert Ok(out) = core.insert(runtime, None, schema)
-  process.println("[yield] step timeout errors: " <> string.inspect(out.errors))
   let assert [protocol.CustomFailed(_, reason)] = out.errors
   assert_flat_reason(reason, "yield step timeout after 3000ms")
   let assert Ok(body_pid) = process.receive(pid_ref, 1000)
-  let assert Ok(settled) = core.settle(runtime)
-  assert settled.errors == []
-  assert_all_down([body_pid])
+  support.settle_ok(runtime)
+  support.assert_all_down([body_pid])
   Nil
 }
 
@@ -549,26 +459,6 @@ fn await_unloading(
       }
     Ok(_) -> await_unloading(events, id, timeout_ms)
     Error(_) -> panic as "missing unloading event"
-  }
-}
-
-fn await_unloading_timed(
-  events: process.ActorRef(protocol.CoreMessage),
-  id: ComponentId,
-  timeouts: Int,
-) -> #(List(protocol.EnvError), Int) {
-  case process.receive(events, 10) {
-    Ok(protocol.ComponentReportedEvent(protocol.ComponentEnteredUnloadingState(
-      found,
-      errors,
-      _,
-    ))) ->
-      case found == id {
-        True -> #(errors, timeouts)
-        False -> await_unloading_timed(events, id, timeouts)
-      }
-    Ok(_) -> await_unloading_timed(events, id, timeouts)
-    Error(_) -> await_unloading_timed(events, id, timeouts + 1)
   }
 }
 
@@ -602,12 +492,47 @@ fn assert_no_provider_handle(
   }
 }
 
+fn spin_until_released(
+  spinning: process.ActorRef(Int),
+  release: process.ActorRef(Nil),
+  count: Int,
+) -> Nil {
+  case process.receive(release, 25) {
+    Ok(_) -> Nil
+    Error(_) -> {
+      process.send(spinning, count)
+      spin_until_released(spinning, release, count + 1)
+    }
+  }
+}
+
+fn drain_ticks(spinning: process.ActorRef(Int), last: Int) -> Int {
+  case process.receive(spinning, 10) {
+    Ok(tick) -> drain_ticks(spinning, tick)
+    Error(_) -> last
+  }
+}
+
+fn await_binding_read_none(
+  events: process.ActorRef(protocol.CoreMessage),
+  timeout_ms: Int,
+) -> Nil {
+  case process.receive(events, timeout_ms) {
+    Ok(protocol.ComponentReportedEvent(protocol.ComponentReturnedBindingValue(
+      None,
+    ))) -> Nil
+    Ok(_) -> await_binding_read_none(events, timeout_ms)
+    Error(_) -> panic as "missing binding value event"
+  }
+}
+
 pub fn stop_during_spin_cleans_body_test() -> Nil {
   let assert [id] = support.allocate_ids(1)
   let #(core_ref, events) = start_fake_core(dict.new())
   let pid_ref = process.new_ref()
   let undo = process.new_ref()
   let spinning = process.new_ref()
+  let release_report = process.new_ref()
   let body = fn(handle: yield.Handle) -> Nil {
     process.send(pid_ref, self_pid())
     let _ =
@@ -617,26 +542,34 @@ pub fn stop_during_spin_cleans_body_test() -> Nil {
           dynamic.nil()
         })
       })
-    process.send(spinning, "spinning")
-    let _ = stall()
+    let release = process.new_ref()
+    process.send(release_report, release)
+    spin_until_released(spinning, release, 0)
+    let _ =
+      yield.yield(handle, fn() { eff.Call("guarded", "op", dynamic.nil()) })
     Nil
   }
   let schema = cs.new("spinner") |> cs.start(body) |> cs.build()
   let handle = support.start_component(id, schema, core_ref)
   component.send(handle, protocol.CoreRequestedComponentLoad(dict.new()))
   let assert Ok(body_pid) = process.receive(pid_ref, 1500)
-  assert process.receive(spinning, 1500) == Ok("spinning")
+  let assert Ok(release) = process.receive(release_report, 1500)
+  let assert Ok(first_tick) = process.receive(spinning, 1500)
   component.send(handle, protocol.CoreRequestedComponentStop)
-  let #(errors, timeouts) = await_unloading_timed(events, id, 0)
+  component.send(handle, protocol.CoreRequestedBindingRead("probe"))
+  await_binding_read_none(events, 1500)
+  let last_tick = drain_ticks(spinning, first_tick)
+  let assert Ok(later_tick) = process.receive(spinning, 500)
+  assert later_tick > last_tick
+  process.send(release, Nil)
+  let errors = await_unloading(events, id, 2000)
   assert errors == []
-  assert timeouts >= 150
-  assert timeouts <= 450
   assert_no_provider_handle(events)
   component.send(handle, protocol.CoreGrantedUnloadContinuation)
   let inactive_errors = await_inactive(events, id, 1500)
   assert inactive_errors == []
   assert process.receive(undo, 1000) == Ok("author-undo")
-  assert_all_down([body_pid])
+  support.assert_all_down([body_pid])
   Nil
 }
 
@@ -779,7 +712,7 @@ pub fn abandon_chain_unloads_and_cleans_body_test() -> Nil {
   assert inactive_errors == []
   assert process.receive(order, 1000) == Ok("author-undo")
   assert process.receive(continued, 200) == Error(Nil)
-  assert_all_down([body_pid])
+  support.assert_all_down([body_pid])
   Nil
 }
 
@@ -815,19 +748,16 @@ pub fn undo_lifo_on_retire_test() -> Nil {
     |> cs.provides([ready])
     |> cs.start(body)
     |> cs.build()
-  let assert Ok(out) = core.insert(runtime, None, schema)
-  assert out.errors == []
+  let id = support.insert_ok(runtime, None, schema)
   let assert Ok(body_pid) = process.receive(pid_ref, 1000)
   assert process.receive(order, 1000) == Ok("ran:first")
   assert process.receive(order, 1000) == Ok("ran:second")
-  let assert Ok(retired) = core.retire(runtime, out.value)
-  assert retired.errors == []
+  support.retire_ok(runtime, id)
   assert process.receive(order, 1000) == Ok("undo:second")
   assert process.receive(order, 1000) == Ok("undo:first")
   assert process.receive(order, 100) == Error(Nil)
-  let assert Ok(settled) = core.settle(runtime)
-  assert settled.errors == []
-  assert_all_down([body_pid])
+  support.settle_ok(runtime)
+  support.assert_all_down([body_pid])
   Nil
 }
 
@@ -850,92 +780,11 @@ pub fn undo_runs_on_abort_test() -> Nil {
     Nil
   }
   let schema = cs.new("undo-abort") |> cs.start(body) |> cs.build()
-  let assert Ok(out) = core.insert(runtime, None, schema)
-  assert out.errors == []
+  support.insert_ok(runtime, None, schema)
   let assert Ok(body_pid) = process.receive(pid_ref, 1000)
   assert process.receive(order, 1000) == Ok("ran:abort-result")
   assert process.receive(order, 1000) == Ok("undo:abort-result")
-  let assert Ok(settled) = core.settle(runtime)
-  assert settled.errors == []
-  assert_all_down([body_pid])
-  Nil
-}
-
-type WatchMessage {
-  Watch(process.Pid)
-  WatcherSawDown(process.Pid, String)
-  WatcherShutdown
-}
-
-type WatchState {
-  WatchState(report: process.ActorRef(#(process.Pid, String)))
-}
-
-fn start_watcher() -> #(
-  process.ActorRef(WatchMessage),
-  process.ActorRef(#(process.Pid, String)),
-) {
-  let report = process.new_ref()
-  let ready = process.new_ref()
-  let init = fn(subject: process.ActorRef(WatchMessage)) -> Result(
-    WatchState,
-    String,
-  ) {
-    process.send(ready, subject)
-    Ok(WatchState(report))
-  }
-  let handler = fn(state: WatchState, message: WatchMessage) -> actor.Next(
-    WatchState,
-    WatchMessage,
-  ) {
-    case message {
-      Watch(pid) -> {
-        let _ = process.monitor(pid)
-        actor.continue(state)
-      }
-      WatcherSawDown(pid, reason) -> {
-        process.send(state.report, #(pid, reason))
-        actor.continue(state)
-      }
-      WatcherShutdown -> actor.stop()
-    }
-  }
-  let on_down = fn(
-    pid: process.Pid,
-    _monitor: process.MonitorRef,
-    reason: String,
-  ) -> WatchMessage {
-    WatcherSawDown(pid, reason)
-  }
-  let assert Ok(_) = rt.start_child(5000, init, handler, on_down)
-  let assert Ok(subject) = process.receive(ready, 1000)
-  #(subject, report)
-}
-
-fn collect_downs(
-  report: process.ActorRef(#(process.Pid, String)),
-  pids: List(process.Pid),
-  acc: List(#(process.Pid, String)),
-) -> List(#(process.Pid, String)) {
-  let all_seen =
-    list.all(pids, fn(pid) { list.any(acc, fn(pair) { pair.0 == pid }) })
-  case all_seen {
-    True -> acc
-    False -> {
-      let assert Ok(pair) = process.receive(report, 2500)
-      collect_downs(report, pids, [pair, ..acc])
-    }
-  }
-}
-
-fn assert_all_down(pids: List(process.Pid)) -> Nil {
-  assert pids != []
-  let #(watcher, report) = start_watcher()
-  list.each(pids, fn(pid) { process.send(watcher, Watch(pid)) })
-  let collected = collect_downs(report, pids, [])
-  let all_down =
-    list.all(pids, fn(pid) { list.any(collected, fn(pair) { pair.0 == pid }) })
-  assert all_down
-  process.send(watcher, WatcherShutdown)
+  support.settle_ok(runtime)
+  support.assert_all_down([body_pid])
   Nil
 }

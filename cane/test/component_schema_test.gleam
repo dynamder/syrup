@@ -11,26 +11,12 @@ import cane/symbol_table.{
 import cane/yield
 import gleam/dict
 import gleam/dynamic
-import gleam/dynamic/decode
 import gleam/option.{None, Some}
+import support
 
 fn schema(name: String, ops: List(String)) -> KeySchema {
   let assert Ok(schema) = key_schema(default_namespace(), name, ops)
   schema
-}
-
-fn decode_int(value: Value) -> Result(Int, String) {
-  case decode.run(value, decode.int) {
-    Ok(number) -> Ok(number)
-    Error(_) -> Error("expected int")
-  }
-}
-
-fn decode_string(value: Value) -> Result(String, String) {
-  case decode.run(value, decode.string) {
-    Ok(text) -> Ok(text)
-    Error(_) -> Error("expected string")
-  }
 }
 
 fn named(name: String) -> Namespace {
@@ -81,15 +67,11 @@ pub fn build_delegates_to_effect_builder_test() -> Nil {
   assert dict.keys(eff_ops) == ["read"]
 
   let assert Ok(runtime_a) = core.start()
-  let assert Ok(cs_out) = core.insert(runtime_a, None, via_component_schema)
-  assert cs_out.errors == []
-  let assert Ok(cs_settled) = core.settle(runtime_a)
-  assert cs_settled.errors == []
+  support.insert_ok(runtime_a, None, via_component_schema)
+  support.settle_ok(runtime_a)
   let assert Ok(runtime_b) = core.start()
-  let assert Ok(eff_out) = core.insert(runtime_b, None, via_effect)
-  assert eff_out.errors == []
-  let assert Ok(eff_settled) = core.settle(runtime_b)
-  assert eff_settled.errors == []
+  support.insert_ok(runtime_b, None, via_effect)
+  support.settle_ok(runtime_b)
   Nil
 }
 
@@ -144,7 +126,7 @@ pub fn read_provider_observer_on_kernel_test() -> Nil {
         yield.yield(handle, fn() {
           eff.Call(counter.name, "read", dynamic.nil())
         })
-      case eff.decode_outcome(decode_int, feedback) {
+      case eff.decode_outcome(support.decode_int, feedback) {
         Ok(answer) -> {
           let _ = yield.yield(handle, fn() { eff.provide(ready, answer) })
           Nil
@@ -158,25 +140,11 @@ pub fn read_provider_observer_on_kernel_test() -> Nil {
     |> cs.build()
 
   let assert Ok(handle) = core.start()
-  let assert Ok(provider_out) = core.insert(handle, None, provider)
-  assert provider_out.errors == []
-  let provider_id = provider_out.value
-  let assert Ok(observer_out) = core.insert(handle, None, observer)
-  assert observer_out.errors == []
-  let observer_id = observer_out.value
-
-  let assert Ok(ready_lookup) = core.lookup(handle, observer_id, "ready")
-  assert ready_lookup.errors == []
-  let assert Some(ready_value) = ready_lookup.value
-  assert decode_int(ready_value) == Ok(41)
-
-  let assert Ok(counter_lookup) = core.lookup(handle, provider_id, "counter")
-  assert counter_lookup.errors == []
-  let assert Some(counter_value) = counter_lookup.value
-  assert decode_int(counter_value) == Ok(7)
-
-  let assert Ok(settled) = core.settle(handle)
-  assert settled.errors == []
+  let provider_id = support.insert_ok(handle, None, provider)
+  let observer_id = support.insert_ok(handle, None, observer)
+  support.assert_lookup_int(handle, observer_id, "ready", 41)
+  support.assert_lookup_int(handle, provider_id, "counter", 7)
+  support.settle_ok(handle)
   Nil
 }
 
@@ -185,10 +153,10 @@ fn add_handler() -> OperationHandler {
     #(Value, OperationOutcome),
     String,
   ) {
-    case decode_int(arg) {
+    case support.decode_int(arg) {
       Error(reason) -> Error(reason)
       Ok(delta) ->
-        case decode_int(current) {
+        case support.decode_int(current) {
           Error(reason) -> Error(reason)
           Ok(number) -> {
             let next = number + delta
@@ -201,7 +169,7 @@ fn add_handler() -> OperationHandler {
 
 fn peek_handler() -> OperationHandler {
   cs.read(fn(current: Value) -> Result(OperationOutcome, String) {
-    case decode_int(current) {
+    case support.decode_int(current) {
       Error(reason) -> Error(reason)
       Ok(number) -> Ok(process.to_dynamic(number * 10))
     }
@@ -230,13 +198,13 @@ pub fn write_updates_and_read_keeps_value_on_kernel_test() -> Nil {
         yield.yield(handle, fn() {
           eff.Call(counter.name, "bump", process.to_dynamic(4))
         })
-      case eff.decode_outcome(decode_int, bump_feedback) {
+      case eff.decode_outcome(support.decode_int, bump_feedback) {
         Ok(_updated) -> {
           let peek_feedback =
             yield.yield(handle, fn() {
               eff.Call(counter.name, "peek", dynamic.nil())
             })
-          case eff.decode_outcome(decode_int, peek_feedback) {
+          case eff.decode_outcome(support.decode_int, peek_feedback) {
             Ok(peeked) -> {
               let _ = yield.yield(handle, fn() { eff.provide(result, peeked) })
               Nil
@@ -256,25 +224,11 @@ pub fn write_updates_and_read_keeps_value_on_kernel_test() -> Nil {
     |> cs.build()
 
   let assert Ok(handle) = core.start()
-  let assert Ok(provider_out) = core.insert(handle, None, provider)
-  assert provider_out.errors == []
-  let provider_id = provider_out.value
-  let assert Ok(consumer_out) = core.insert(handle, None, consumer)
-  assert consumer_out.errors == []
-  let consumer_id = consumer_out.value
-
-  let assert Ok(counter_lookup) = core.lookup(handle, provider_id, "counter")
-  assert counter_lookup.errors == []
-  let assert Some(counter_value) = counter_lookup.value
-  assert decode_int(counter_value) == Ok(5)
-
-  let assert Ok(result_lookup) = core.lookup(handle, consumer_id, "result")
-  assert result_lookup.errors == []
-  let assert Some(result_value) = result_lookup.value
-  assert decode_int(result_value) == Ok(50)
-
-  let assert Ok(settled) = core.settle(handle)
-  assert settled.errors == []
+  let provider_id = support.insert_ok(handle, None, provider)
+  let consumer_id = support.insert_ok(handle, None, consumer)
+  support.assert_lookup_int(handle, provider_id, "counter", 5)
+  support.assert_lookup_int(handle, consumer_id, "result", 50)
+  support.settle_ok(handle)
   Nil
 }
 
@@ -292,10 +246,8 @@ pub fn build_without_start_completes_immediately_test() -> Nil {
   let built = cs.new("empty") |> cs.build()
 
   let assert Ok(handle) = core.start()
-  let assert Ok(inserted) = core.insert(handle, None, built)
-  assert inserted.errors == []
-  let assert Ok(settled) = core.settle(handle)
-  assert settled.errors == []
+  support.insert_ok(handle, None, built)
+  support.settle_ok(handle)
   Nil
 }
 
@@ -319,7 +271,7 @@ pub fn later_operation_registration_wins_test() -> Nil {
   let assert Ok(handler) = dict.get(ops, "get")
   let assert Ok(#(_new_value, outcome)) =
     handler(dynamic.nil(), Some(process.to_dynamic(1)))
-  assert decode_string(outcome) == Ok("second")
+  assert support.decode_string(outcome) == Ok("second")
   Nil
 }
 
@@ -333,7 +285,7 @@ fn bump_until_three(
     False -> {
       let feedback =
         yield.yield(handle, fn() { eff.Call(key, "bump", dynamic.nil()) })
-      case eff.decode_outcome(decode_int, feedback) {
+      case eff.decode_outcome(support.decode_int, feedback) {
         Ok(number) -> bump_until_three(handle, key, number)
         Error(_) -> Error(Nil)
       }
@@ -344,27 +296,7 @@ fn bump_until_three(
 pub fn loop_and_branch_in_start_run_on_kernel_test() -> Nil {
   let counter = schema("counter", ["bump"])
   let ready = schema("ready", [])
-  let provider =
-    cs.new("counter-provider")
-    |> cs.provides([counter])
-    |> cs.operation(
-      counter,
-      "bump",
-      cs.write(fn(_arg: OperationArg, current: Value) {
-        case decode_int(current) {
-          Error(reason) -> Error(reason)
-          Ok(number) -> {
-            let next = number + 1
-            Ok(#(process.to_dynamic(next), process.to_dynamic(next)))
-          }
-        }
-      }),
-    )
-    |> cs.start(fn(handle: yield.Handle) -> Nil {
-      let _ = yield.yield(handle, fn() { eff.provide(counter, 0) })
-      Nil
-    })
-    |> cs.build()
+  let provider = support.counter_schema(counter)
   let consumer =
     cs.new("counter-consumer")
     |> cs.requires([counter])
@@ -384,24 +316,10 @@ pub fn loop_and_branch_in_start_run_on_kernel_test() -> Nil {
     |> cs.build()
 
   let assert Ok(handle) = core.start()
-  let assert Ok(provider_out) = core.insert(handle, None, provider)
-  assert provider_out.errors == []
-  let provider_id = provider_out.value
-  let assert Ok(consumer_out) = core.insert(handle, None, consumer)
-  assert consumer_out.errors == []
-  let consumer_id = consumer_out.value
-
-  let assert Ok(ready_lookup) = core.lookup(handle, consumer_id, "ready")
-  assert ready_lookup.errors == []
-  let assert Some(ready_value) = ready_lookup.value
-  assert decode_int(ready_value) == Ok(3)
-
-  let assert Ok(counter_lookup) = core.lookup(handle, provider_id, "counter")
-  assert counter_lookup.errors == []
-  let assert Some(counter_value) = counter_lookup.value
-  assert decode_int(counter_value) == Ok(3)
-
-  let assert Ok(settled) = core.settle(handle)
-  assert settled.errors == []
+  let provider_id = support.insert_ok(handle, None, provider)
+  let consumer_id = support.insert_ok(handle, None, consumer)
+  support.assert_lookup_int(handle, consumer_id, "ready", 3)
+  support.assert_lookup_int(handle, provider_id, "counter", 3)
+  support.settle_ok(handle)
   Nil
 }

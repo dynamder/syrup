@@ -95,19 +95,87 @@ fn start_fake_core_with(
   #(started.data, events)
 }
 
-fn done_after_custom() -> eff.Effect {
-  eff.Effect(fn(last: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-    case last {
-      eff.Custom(_) -> #(eff.Done, support.done())
-      _ -> #(eff.Abort, support.done())
-    }
-  })
+fn await_event_timeout(
+  events: process.ActorRef(protocol.CoreMessage),
+  expected: protocol.ComponentEvent,
+  timeout_ms: Int,
+) -> Nil {
+  assert process.receive(events, timeout_ms)
+    == Ok(protocol.ComponentReportedEvent(expected))
+  Nil
 }
 
-pub fn component_owns_table_and_transitions_test() -> Result(
-  protocol.CoreMessage,
-  Nil,
-) {
+fn await_event(
+  events: process.ActorRef(protocol.CoreMessage),
+  expected: protocol.ComponentEvent,
+) -> Nil {
+  await_event_timeout(events, expected, 2000)
+}
+
+fn send_load(handle: component.ComponentHandle) -> Nil {
+  component.send(handle, protocol.CoreRequestedComponentLoad(dict.new()))
+}
+
+fn send_load_with(
+  handle: component.ComponentHandle,
+  providers: DependencyProviders(ComponentId),
+) -> Nil {
+  component.send(handle, protocol.CoreRequestedComponentLoad(providers))
+}
+
+fn send_stop(handle: component.ComponentHandle) -> Nil {
+  component.send(handle, protocol.CoreRequestedComponentStop)
+}
+
+fn send_continuation(handle: component.ComponentHandle) -> Nil {
+  component.send(handle, protocol.CoreGrantedUnloadContinuation)
+}
+
+fn resolve_key(handle: component.ComponentHandle, key: String) -> Nil {
+  component.send(handle, protocol.CoreRequestedKeyResolution(key))
+  Nil
+}
+
+fn read_binding(
+  handle: component.ComponentHandle,
+  events: process.ActorRef(protocol.CoreMessage),
+  key: String,
+) -> dynamic.Dynamic {
+  component.send(handle, protocol.CoreRequestedBindingRead(key))
+  let assert Ok(protocol.ComponentReportedEvent(protocol.ComponentReturnedBindingValue(Some(
+    value,
+  )))) = process.receive(events, 2000)
+  value
+}
+
+fn expect_binding(
+  handle: component.ComponentHandle,
+  events: process.ActorRef(protocol.CoreMessage),
+  key: String,
+  expected: String,
+) -> Nil {
+  assert support.decode_string(read_binding(handle, events, key))
+    == Ok(expected)
+}
+
+fn expect_missing_binding(
+  handle: component.ComponentHandle,
+  events: process.ActorRef(protocol.CoreMessage),
+  key: String,
+) -> Nil {
+  component.send(handle, protocol.CoreRequestedBindingRead(key))
+  await_event(events, protocol.ComponentReturnedBindingValue(None))
+}
+
+fn expect_subtree_retirement(
+  events: process.ActorRef(protocol.CoreMessage),
+) -> ComponentId {
+  let assert Ok(protocol.ComponentRequestedSubtreeRetirement(_, root)) =
+    process.receive(events, 2000)
+  root
+}
+
+pub fn component_owns_table_and_transitions_test() -> Nil {
   let assert [id1] = support.allocate_ids(1)
   let #(core, events) = start_fake_core([], Ok(dict.new()))
   let started = process.new_ref()
@@ -117,13 +185,12 @@ pub fn component_owns_table_and_transitions_test() -> Result(
     let _ = process.receive(gate, 5000)
     dynamic.string("released")
   }
-  let gated =
-    eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-      #(eff.RunCustom(run), done_after_custom())
-    })
   let effect =
     eff.Effect(fn(_: eff.EffectFeedback) -> #(eff.EffectOp, eff.Effect) {
-      #(eff.Provide("k", dynamic.string("hidden")), gated)
+      #(
+        eff.Provide("k", dynamic.string("hidden")),
+        support.custom_then_done_effect(run),
+      )
     })
   let schema =
     eff.schema("owner", fn() -> eff.Effect { effect })
@@ -131,75 +198,30 @@ pub fn component_owns_table_and_transitions_test() -> Result(
     |> eff.build()
   let handle = support.start_component(id1, schema, core)
 
-  component.send(handle, protocol.CoreRequestedComponentLoad(dict.new()))
-  assert process.receive(events, 1000)
-    == Ok(
-      protocol.ComponentReportedEvent(protocol.ComponentWaitedForCustomResult(
-        id1,
-      )),
-    )
-  component.send(handle, protocol.CoreRequestedBindingRead("k"))
-  let assert Ok(protocol.ComponentReportedEvent(protocol.ComponentReturnedBindingValue(Some(
-    value,
-  )))) = process.receive(events, 1000)
-  assert support.decode_string(value) == Ok("hidden")
-  component.send(handle, protocol.CoreRequestedKeyResolution("k"))
-  let assert Ok(protocol.ComponentReportedEvent(protocol.ComponentResolvedDependencyKey(
-    None,
-  ))) = process.receive(events, 1000)
+  send_load(handle)
+  await_event(events, protocol.ComponentWaitedForCustomResult(id1))
+  expect_binding(handle, events, "k", "hidden")
+  resolve_key(handle, "k")
+  await_event(events, protocol.ComponentResolvedDependencyKey(None))
 
   let assert Ok(gate) = process.receive(started, 1000)
   process.send(gate, Nil)
-  assert process.receive(events, 1000)
-    == Ok(
-      protocol.ComponentReportedEvent(
-        protocol.ComponentEnteredActiveState(id1, ["k"]),
-      ),
-    )
-  component.send(handle, protocol.CoreRequestedKeyResolution("k"))
-  assert process.receive(events, 1000)
-    == Ok(
-      protocol.ComponentReportedEvent(
-        protocol.ComponentResolvedDependencyKey(Some(id1)),
-      ),
-    )
+  await_event(events, protocol.ComponentEnteredActiveState(id1, ["k"]))
+  resolve_key(handle, "k")
+  await_event(events, protocol.ComponentResolvedDependencyKey(Some(id1)))
 
-  component.send(handle, protocol.CoreRequestedComponentStop)
-  assert process.receive(events, 1000)
-    == Ok(
-      protocol.ComponentReportedEvent(protocol.ComponentEnteredUnloadingState(
-        id1,
-        [],
-        False,
-      )),
-    )
-  component.send(handle, protocol.CoreRequestedBindingRead("k"))
-  let assert Ok(protocol.ComponentReportedEvent(protocol.ComponentReturnedBindingValue(Some(
-    kept,
-  )))) = process.receive(events, 1000)
-  assert support.decode_string(kept) == Ok("hidden")
-  component.send(handle, protocol.CoreRequestedKeyResolution("k"))
-  let assert Ok(protocol.ComponentReportedEvent(protocol.ComponentResolvedDependencyKey(
-    None,
-  ))) = process.receive(events, 1000)
+  send_stop(handle)
+  await_event(events, protocol.ComponentEnteredUnloadingState(id1, [], False))
+  expect_binding(handle, events, "k", "hidden")
+  resolve_key(handle, "k")
+  await_event(events, protocol.ComponentResolvedDependencyKey(None))
 
-  component.send(handle, protocol.CoreGrantedUnloadContinuation)
-  assert process.receive(events, 1000)
-    == Ok(
-      protocol.ComponentReportedEvent(
-        protocol.ComponentEnteredInactiveState(id1, []),
-      ),
-    )
-  component.send(handle, protocol.CoreRequestedBindingRead("k"))
-  let assert Ok(protocol.ComponentReportedEvent(protocol.ComponentReturnedBindingValue(
-    None,
-  ))) = process.receive(events, 1000)
+  send_continuation(handle)
+  await_event(events, protocol.ComponentEnteredInactiveState(id1, []))
+  expect_missing_binding(handle, events, "k")
 }
 
-pub fn component_loading_lands_custom_then_stops_test() -> Result(
-  protocol.CoreMessage,
-  Nil,
-) {
+pub fn component_loading_lands_custom_then_stops_test() -> Nil {
   let assert [id2] = support.allocate_ids(1)
   let #(core, events) = start_fake_core([], Ok(dict.new()))
   let started = process.new_ref()
@@ -235,46 +257,20 @@ pub fn component_loading_lands_custom_then_stops_test() -> Result(
     |> eff.build()
   let handle = support.start_component(id2, schema, core)
 
-  component.send(handle, protocol.CoreRequestedComponentLoad(dict.new()))
-  assert process.receive(events, 1000)
-    == Ok(
-      protocol.ComponentReportedEvent(protocol.ComponentWaitedForCustomResult(
-        id2,
-      )),
-    )
-  component.send(handle, protocol.CoreRequestedComponentStop)
+  send_load(handle)
+  await_event(events, protocol.ComponentWaitedForCustomResult(id2))
+  send_stop(handle)
 
   let assert Ok(gate) = process.receive(started, 1000)
   process.send(gate, Nil)
-  assert process.receive(events, 1000)
-    == Ok(
-      protocol.ComponentReportedEvent(protocol.ComponentEnteredUnloadingState(
-        id2,
-        [],
-        False,
-      )),
-    )
-  component.send(handle, protocol.CoreRequestedBindingRead("k"))
-  let assert Ok(protocol.ComponentReportedEvent(protocol.ComponentReturnedBindingValue(Some(
-    _,
-  )))) = process.receive(events, 1000)
-  component.send(handle, protocol.CoreRequestedBindingRead("second"))
-  let assert Ok(protocol.ComponentReportedEvent(protocol.ComponentReturnedBindingValue(
-    None,
-  ))) = process.receive(events, 1000)
+  await_event(events, protocol.ComponentEnteredUnloadingState(id2, [], False))
+  let _ = read_binding(handle, events, "k")
+  expect_missing_binding(handle, events, "second")
 
-  component.send(handle, protocol.CoreGrantedUnloadContinuation)
-  assert process.receive(events, 1000)
-    == Ok(
-      protocol.ComponentReportedEvent(
-        protocol.ComponentEnteredInactiveState(id2, []),
-      ),
-    )
+  send_continuation(handle)
+  await_event(events, protocol.ComponentEnteredInactiveState(id2, []))
   assert process.receive(compensation, 1000) == Ok("compensated")
-  component.send(handle, protocol.CoreRequestedBindingRead("k"))
-  let assert Ok(protocol.ComponentReportedEvent(protocol.ComponentReturnedBindingValue(
-    None,
-  ))) = process.receive(events, 1000)
+  expect_missing_binding(handle, events, "k")
 }
 
 pub fn loading_boundary_stops_on_dependency_provider_change_test() -> Nil {
@@ -296,36 +292,15 @@ pub fn loading_boundary_stops_on_dependency_provider_change_test() -> Nil {
     |> eff.provides(["a", "b"])
     |> eff.build()
   let handle = support.start_component(id3, schema, core)
-  component.send(handle, protocol.CoreRequestedComponentLoad(initial))
+  send_load_with(handle, initial)
 
-  assert process.receive(events, 1000)
-    == Ok(
-      protocol.ComponentReportedEvent(protocol.ComponentEnteredUnloadingState(
-        id3,
-        [],
-        False,
-      )),
-    )
-  component.send(handle, protocol.CoreRequestedBindingRead("b"))
-  let assert Ok(protocol.ComponentReportedEvent(protocol.ComponentReturnedBindingValue(
-    None,
-  ))) = process.receive(events, 1000)
-  component.send(handle, protocol.CoreRequestedBindingRead("a"))
-  let assert Ok(protocol.ComponentReportedEvent(protocol.ComponentReturnedBindingValue(Some(
-    _,
-  )))) = process.receive(events, 1000)
+  await_event(events, protocol.ComponentEnteredUnloadingState(id3, [], False))
+  expect_missing_binding(handle, events, "b")
+  let _ = read_binding(handle, events, "a")
 
-  component.send(handle, protocol.CoreGrantedUnloadContinuation)
-  assert process.receive(events, 1000)
-    == Ok(
-      protocol.ComponentReportedEvent(
-        protocol.ComponentEnteredInactiveState(id3, []),
-      ),
-    )
-  component.send(handle, protocol.CoreRequestedBindingRead("a"))
-  let assert Ok(protocol.ComponentReportedEvent(protocol.ComponentReturnedBindingValue(
-    None,
-  ))) = process.receive(events, 1000)
+  send_continuation(handle)
+  await_event(events, protocol.ComponentEnteredInactiveState(id3, []))
+  expect_missing_binding(handle, events, "a")
   assert process.receive(events, 100) == Error(Nil)
 }
 
@@ -364,26 +339,21 @@ pub fn component_core_query_failures_unload_without_crashing_test() -> Nil {
   let #(core, events) = start_fake_core([Error(Nil)], Ok(dict.new()))
   let schema = support.schema_done("observer", [], [])
   let handle = support.start_component(id4, schema, core)
-  component.send(handle, protocol.CoreRequestedComponentLoad(dict.new()))
-  assert process.receive(events, 1000)
-    == Ok(
-      protocol.ComponentReportedEvent(protocol.ComponentEnteredUnloadingState(
-        id4,
-        [protocol.CoreUnavailable(id4, "dependency providers unavailable")],
-        True,
-      )),
-    )
-  component.send(handle, protocol.CoreGrantedUnloadContinuation)
-  assert process.receive(events, 1000)
-    == Ok(
-      protocol.ComponentReportedEvent(
-        protocol.ComponentEnteredInactiveState(id4, []),
-      ),
-    )
+  send_load(handle)
+  await_event(
+    events,
+    protocol.ComponentEnteredUnloadingState(
+      id4,
+      [protocol.CoreUnavailable(id4, "dependency providers unavailable")],
+      True,
+    ),
+  )
+  send_continuation(handle)
+  await_event(events, protocol.ComponentEnteredInactiveState(id4, []))
 
   let dying = start_dying_core()
   let handle2 = support.start_component(id5, schema, dying)
-  component.send(handle2, protocol.CoreRequestedComponentLoad(dict.new()))
+  send_load(handle2)
   let reply = process.new_ref()
   component.send(
     handle2,
@@ -424,15 +394,15 @@ pub fn instantiate_failure_keeps_parent_and_child_attribution_test() -> Nil {
       Ok(dict.new()),
     )
   let handle = support.start_component(id6, schema, core)
-  component.send(handle, protocol.CoreRequestedComponentLoad(dict.new()))
-  assert process.receive(events, 1000)
-    == Ok(
-      protocol.ComponentReportedEvent(protocol.ComponentEnteredUnloadingState(
-        id6,
-        [protocol.InstantiateFailed(id6, Some(id7), "factory failed")],
-        True,
-      )),
-    )
+  send_load(handle)
+  await_event(
+    events,
+    protocol.ComponentEnteredUnloadingState(
+      id6,
+      [protocol.InstantiateFailed(id6, Some(id7), "factory failed")],
+      True,
+    ),
+  )
 
   let #(rejecting_core, rejecting_events) =
     start_fake_core_with(
@@ -448,15 +418,15 @@ pub fn instantiate_failure_keeps_parent_and_child_attribution_test() -> Nil {
       Ok(dict.new()),
     )
   let handle2 = support.start_component(id10, schema, rejecting_core)
-  component.send(handle2, protocol.CoreRequestedComponentLoad(dict.new()))
-  assert process.receive(rejecting_events, 1000)
-    == Ok(
-      protocol.ComponentReportedEvent(protocol.ComponentEnteredUnloadingState(
-        id10,
-        [protocol.InstantiateFailed(id10, None, "parent retired")],
-        True,
-      )),
-    )
+  send_load(handle2)
+  await_event(
+    rejecting_events,
+    protocol.ComponentEnteredUnloadingState(
+      id10,
+      [protocol.InstantiateFailed(id10, None, "parent retired")],
+      True,
+    ),
+  )
 }
 
 pub fn retire_child_undo_reports_core_unavailable_test() -> Nil {
@@ -468,60 +438,31 @@ pub fn retire_child_undo_reports_core_unavailable_test() -> Nil {
   let #(core, events) =
     start_fake_core_with(Ok(id7), RetireReply, [], Ok(dict.new()))
   let handle = support.start_component(id8, schema, core)
-  component.send(handle, protocol.CoreRequestedComponentLoad(dict.new()))
-  assert process.receive(events, 2000)
-    == Ok(
-      protocol.ComponentReportedEvent(
-        protocol.ComponentEnteredActiveState(id8, []),
-      ),
-    )
-  component.send(handle, protocol.CoreRequestedComponentStop)
-  assert process.receive(events, 2000)
-    == Ok(
-      protocol.ComponentReportedEvent(protocol.ComponentEnteredUnloadingState(
-        id8,
-        [],
-        False,
-      )),
-    )
-  component.send(handle, protocol.CoreGrantedUnloadContinuation)
-  let assert Ok(protocol.ComponentRequestedSubtreeRetirement(_, subtree_root)) =
-    process.receive(events, 2000)
-  assert subtree_root == id7
-  assert process.receive(events, 2000)
-    == Ok(
-      protocol.ComponentReportedEvent(
-        protocol.ComponentEnteredInactiveState(id8, []),
-      ),
-    )
+  send_load(handle)
+  await_event(events, protocol.ComponentEnteredActiveState(id8, []))
+  send_stop(handle)
+  await_event(events, protocol.ComponentEnteredUnloadingState(id8, [], False))
+  send_continuation(handle)
+  assert expect_subtree_retirement(events) == id7
+  await_event(events, protocol.ComponentEnteredInactiveState(id8, []))
 
   let #(dying_core, dying_events) =
     start_fake_core_with(Ok(id9), RetireIgnore, [], Ok(dict.new()))
   let handle2 = support.start_component(id8, schema, dying_core)
-  component.send(handle2, protocol.CoreRequestedComponentLoad(dict.new()))
-  assert process.receive(dying_events, 2000)
-    == Ok(
-      protocol.ComponentReportedEvent(
-        protocol.ComponentEnteredActiveState(id8, []),
-      ),
-    )
-  component.send(handle2, protocol.CoreRequestedComponentStop)
-  assert process.receive(dying_events, 2000)
-    == Ok(
-      protocol.ComponentReportedEvent(protocol.ComponentEnteredUnloadingState(
-        id8,
-        [],
-        False,
-      )),
-    )
-  component.send(handle2, protocol.CoreGrantedUnloadContinuation)
-  let assert Ok(protocol.ComponentRequestedSubtreeRetirement(_, subtree_root)) =
-    process.receive(dying_events, 2000)
-  assert subtree_root == id9
-  let assert Ok(protocol.ComponentReportedEvent(protocol.ComponentEnteredInactiveState(
-    inactive_id,
-    errors,
-  ))) = process.receive(dying_events, 6000)
-  assert inactive_id == id8
-  assert errors == [protocol.CoreUnavailable(id8, "timeout")]
+  send_load(handle2)
+  await_event(dying_events, protocol.ComponentEnteredActiveState(id8, []))
+  send_stop(handle2)
+  await_event(
+    dying_events,
+    protocol.ComponentEnteredUnloadingState(id8, [], False),
+  )
+  send_continuation(handle2)
+  assert expect_subtree_retirement(dying_events) == id9
+  await_event_timeout(
+    dying_events,
+    protocol.ComponentEnteredInactiveState(id8, [
+      protocol.CoreUnavailable(id8, "timeout"),
+    ]),
+    6000,
+  )
 }

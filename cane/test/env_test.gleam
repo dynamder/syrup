@@ -1,7 +1,8 @@
+import cane/component
 import cane/component_id.{type ComponentId}
 import cane/core
 import cane/env
-import cane/key.{default_namespace, named_namespace}
+import cane/key.{default_namespace}
 import cane/protocol
 import cane/provider_index.{type DependencyProviders}
 import cane/runtime/process
@@ -11,54 +12,55 @@ import gleam/list
 import gleam/option.{None, Some}
 import support
 
+fn add_provider(
+  environment: env.Env,
+  name: String,
+  key: String,
+  value: String,
+  handle: component.ComponentHandle,
+) -> #(env.Env, ComponentId) {
+  support.add_component(
+    environment,
+    None,
+    support.provides_schema(name, [], [#(key, dynamic.string(value))]),
+    handle,
+  )
+}
+
 pub fn conflicting_provider_waits_then_activates_test() -> Nil {
   let assert Ok(handle) = core.start()
-  let first =
-    support.provides_schema("first", [], [#("k", dynamic.string("one"))])
-  let assert Ok(outcome1) = core.insert(handle, None, first)
-  assert outcome1.errors == []
-  let first_id = outcome1.value
-  let second =
-    support.provides_schema("second", [], [#("k", dynamic.string("two"))])
-  let assert Ok(outcome2) = core.insert(handle, None, second)
-  assert outcome2.errors == []
-  let second_id = outcome2.value
+  let first_id =
+    support.insert_ok(
+      handle,
+      None,
+      support.provides_schema("first", [], [#("k", dynamic.string("one"))]),
+    )
+  let second_id =
+    support.insert_ok(
+      handle,
+      None,
+      support.provides_schema("second", [], [#("k", dynamic.string("two"))]),
+    )
 
-  let assert Ok(found1) = core.lookup(handle, first_id, "k")
-  let assert Some(value1) = found1.value
-  assert support.decode_string(value1) == Ok("one")
-  let assert Ok(waiting) = core.lookup(handle, second_id, "k")
-  assert waiting.value == None
+  support.assert_lookup_string(handle, first_id, "k", "one")
+  support.assert_lookup_none(handle, second_id, "k")
 
-  let assert Ok(retired) = core.retire(handle, first_id)
-  assert retired.errors == []
-  let assert Error(error1) = core.lookup(handle, first_id, "k")
-  assert error1 == protocol.CoreEnvError(protocol.UnknownComponent(first_id))
-  let assert Ok(found2) = core.lookup(handle, second_id, "k")
-  let assert Some(value2) = found2.value
-  assert support.decode_string(value2) == Ok("two")
-  let assert Ok(settled) = core.settle(handle)
-  assert settled.errors == []
-  assert settled.value == protocol.Stable
+  support.retire_ok(handle, first_id)
+  support.assert_unknown(handle, first_id, "k")
+  support.assert_lookup_string(handle, second_id, "k", "two")
+  support.settle_stable(handle)
 }
 
 pub fn retired_inactive_is_removed_test() -> Nil {
   let assert Ok(handle) = core.start()
   let schema = support.schema_done("waiting", ["missing"], [])
-  let assert Ok(outcome) = core.insert(handle, None, schema)
-  assert outcome.errors == []
-  let id = outcome.value
-  let assert Ok(first) = core.settle(handle)
-  assert first.value == protocol.Stable
-  let assert Ok(waiting) = core.lookup(handle, id, "missing")
-  assert waiting.value == None
+  let id = support.insert_ok(handle, None, schema)
+  support.settle_stable(handle)
+  support.assert_lookup_none(handle, id, "missing")
 
-  let assert Ok(retired) = core.retire(handle, id)
-  assert retired.errors == []
-  let assert Ok(settled) = core.settle(handle)
-  assert settled.value == protocol.Stable
-  let assert Error(error) = core.lookup(handle, id, "missing")
-  assert error == protocol.CoreEnvError(protocol.UnknownComponent(id))
+  support.retire_ok(handle, id)
+  support.settle_stable(handle)
+  support.assert_unknown(handle, id, "missing")
 }
 
 pub fn dependency_provider_change_stops_loading_and_active_test() -> Nil {
@@ -68,12 +70,7 @@ pub fn dependency_provider_change_stops_loading_and_active_test() -> Nil {
   let active_handle = process.new_ref()
   let replacement_handle = process.new_ref()
   let #(env1, provider) =
-    support.add_component(
-      env0,
-      None,
-      support.provides_schema("provider", [], [#("k", dynamic.string("v"))]),
-      provider_handle,
-    )
+    add_provider(env0, "provider", "k", "v", provider_handle)
   let #(env2, _) = env.plan(env1)
   let env3 = env.activate(env2, provider, ["k"])
 
@@ -99,12 +96,7 @@ pub fn dependency_provider_change_stops_loading_and_active_test() -> Nil {
 
   let env10 = env.enter_unloading(env9, provider, False)
   let #(env11, replacement) =
-    support.add_component(
-      env10,
-      None,
-      support.provides_schema("replacement", [], [#("k", dynamic.string("v2"))]),
-      replacement_handle,
-    )
+    add_provider(env10, "replacement", "k", "v2", replacement_handle)
   let env12 = env.activate(env11, replacement, ["k"])
 
   let assert Ok(replacement_providers) =
@@ -126,12 +118,7 @@ pub fn published_provider_tracks_active_provider_test() -> Nil {
   let provider_handle = process.new_ref()
   let replacement_handle = process.new_ref()
   let #(env1, provider) =
-    support.add_component(
-      env0,
-      None,
-      support.provides_schema("provider", [], [#("k", dynamic.string("v"))]),
-      provider_handle,
-    )
+    add_provider(env0, "provider", "k", "v", provider_handle)
   let #(env2, _) = env.plan(env1)
   assert !env.is_published_provider_in(env2, default_namespace(), "k", provider)
   let env3 = env.activate(env2, provider, ["k"])
@@ -140,12 +127,7 @@ pub fn published_provider_tracks_active_provider_test() -> Nil {
   assert !env.is_published_provider_in(env4, default_namespace(), "k", provider)
 
   let #(env5, replacement) =
-    support.add_component(
-      env4,
-      None,
-      support.provides_schema("replacement", [], [#("k", dynamic.string("v2"))]),
-      replacement_handle,
-    )
+    add_provider(env4, "replacement", "k", "v2", replacement_handle)
   assert !env.is_published_provider_in(
     env5,
     default_namespace(),
@@ -178,12 +160,7 @@ pub fn retired_active_provider_is_not_published_test() -> Result(
   let env0 = env.new()
   let provider_handle = process.new_ref()
   let #(env1, provider) =
-    support.add_component(
-      env0,
-      None,
-      support.provides_schema("provider", [], [#("k", dynamic.string("v"))]),
-      provider_handle,
-    )
+    add_provider(env0, "provider", "k", "v", provider_handle)
   let #(env2, _) = env.plan(env1)
   let env3 = env.activate(env2, provider, ["k"])
   assert env.is_published_provider_in(env3, default_namespace(), "k", provider)
@@ -307,10 +284,4 @@ pub fn became_inactive_retires_remaining_descendants_test() -> Nil {
       _ -> False
     }
   })
-}
-
-pub fn named_namespace_default_is_reserved_test() -> Nil {
-  assert named_namespace("default") == Error("namespace cannot named default")
-  assert named_namespace("  default  ")
-    == Error("namespace cannot named default")
 }

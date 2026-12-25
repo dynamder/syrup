@@ -7,16 +7,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import support
 
-fn set_handler(
-  arg: OperationArg,
-  _current: Option(Value),
-) -> Result(#(Value, OperationOutcome), String) {
-  case support.decode_string(arg) {
-    Ok(text) -> Ok(#(dynamic.string(text), dynamic.string("set")))
-    Error(_) -> Error("bad arg")
-  }
-}
-
 fn read_handler(
   _arg: OperationArg,
   current: Option(Value),
@@ -27,18 +17,11 @@ fn read_handler(
   }
 }
 
-fn fail_handler(
-  _arg: OperationArg,
-  _current: Option(Value),
-) -> Result(#(Value, OperationOutcome), String) {
-  Error("rejected")
-}
-
 fn operations() -> Dict(String, OperationHandler) {
   dict.from_list([
-    #("set", set_handler),
+    #("set", support.set_handler),
     #("read", read_handler),
-    #("fail", fail_handler),
+    #("fail", support.fail_handler),
   ])
 }
 
