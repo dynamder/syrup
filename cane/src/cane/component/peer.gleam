@@ -4,8 +4,8 @@
 //// no private/public isolation, and `new` is public so the kernel can build
 //// peers from provider handles.
 
+import cane/component/symbol_table.{type OperationArg, type OperationOutcome}
 import cane/key.{type Key}
-import cane/symbol_table.{type OperationArg, type OperationOutcome}
 
 pub opaque type Peer {
   Peer(call: fn(Key, String, OperationArg) -> Result(OperationOutcome, String))

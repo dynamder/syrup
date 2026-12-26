@@ -1,4 +1,4 @@
-import cane/symbol_table.{
+import cane/component/symbol_table.{
   type OperationArg, type OperationHandler, type OperationOutcome, type Value,
 }
 import gleam/dict.{type Dict}

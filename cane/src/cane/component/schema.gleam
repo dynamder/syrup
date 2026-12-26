@@ -2,12 +2,12 @@
 //// `KeySchema` contracts and a `cane/component/yield` body by delegating to `cane/effect`.
 
 import cane/component/peer
+import cane/component/symbol_table.{
+  type OperationArg, type OperationHandler, type OperationOutcome, type Value,
+}
 import cane/component/yield
 import cane/effect as eff
 import cane/key.{type Key, type KeySchema, type Namespace, default_namespace}
-import cane/symbol_table.{
-  type OperationArg, type OperationHandler, type OperationOutcome, type Value,
-}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 

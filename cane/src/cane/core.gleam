@@ -3,6 +3,7 @@
 
 import cane/component
 import cane/component/id.{type ComponentId}
+import cane/component/symbol_table.{type Value}
 import cane/effect.{type ComponentSchema}
 import cane/env
 import cane/key.{type Key}
@@ -13,7 +14,6 @@ import cane/protocol.{
 }
 import cane/runtime/actor as rt
 import cane/runtime/process
-import cane/symbol_table.{type Value}
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}

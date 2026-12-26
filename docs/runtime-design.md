@@ -45,7 +45,7 @@ pub type KeySchema {
   KeySchema(namespace: Namespace, name: Key, ops: List(String))
 }
 
-// cane/symbol_table: 组件本地环境
+// cane/component/symbol_table: 组件本地环境
 pub type Value =
   Dynamic
 
@@ -81,7 +81,7 @@ pub opaque type ProviderIndex(provider) {
 模块职责与 stdlib 风格一致（每模块一个重要类型 + 其操作，独立重要类型才拆伴随模块）：
 
 - `cane/key`：符号身份与契约。`default_namespace()` 返回内置 `Default` 作用域；`named_namespace(name)` 去除首尾空白并拒绝空名以及保留名 `"default"`，返回 `Result`。`namespace_label(default_namespace())` 仅用于显示 `"default"`，不能作为作用域身份。`key_schema(namespace, name, ops)` 校验并返回 `Result`，拒绝空或全空白的 key。
-- `cane/symbol_table`：本地环境 `Key -> Binding(value, operations)`，提供真实环境操作：`empty`、`bind`（拒绝重复 key）、`unbind`、`get`、`value`、`has_key`、`keys`（任意顺序，调用方按需排序）、`rebind_value`、`call`。
+- `cane/component/symbol_table`：本地环境 `Key -> Binding(value, operations)`，提供真实环境操作：`empty`、`bind`（拒绝重复 key）、`unbind`、`get`、`value`、`has_key`、`keys`（任意顺序，调用方按需排序）、`rebind_value`、`call`。
 - `cane/provider_index`：按 `ScopedKey` 管理 claims、已发布 provider 索引和依赖解析的通用 `ProviderIndex(provider)`，提供 `new_providers`、`claim`、`publish`、`withdraw_provider`、`resolve`、`is_published`；同时定义依赖 provider 映射别名 `DependencyProviders(provider)`（`Dict(Key, provider)`，将组件声明的依赖 key 映射到 provider 组件 id）。provider 类型参数化以避免与 `effect` 循环依赖。它不存储 binding。
 
 `symbol_table.call(table, key, op, arg)` 在绑定上按 `op` 取 handler 并以 `handler(arg, Some(current_value))` 调用，成功时返回更新后的表、`Some(previous_value)` 与 outcome；缺失绑定、未知操作或 handler 返回 `Error` 都显式暴露为 `Error`。handler panic 不被捕获，仍会崩溃 provider actor，以保留 DOWN 语义。`rebind_value(table, key, value)` 只替换已有绑定的值并保留 operations，绑定缺失时显式报错。移除绑定由 `unbind(table, key)` 负责。handler 签名中的 `OperationArg` 与 `OperationOutcome` 都是 `Dynamic` 的类型别名，只用于标明意图：入参、绑定值与回给调用者的 outcome 三者不可互换，outcome 永不作为 key 的值存储。
@@ -364,7 +364,7 @@ BEAM 函数是一等值，可放消息/结构；但跨节点需模块已加载�
 按 Gleam stdlib 风格拆分：每个模块围绕一个重要类型及其操作，只有独立重要类型才使用伴随模块。
 
 - `key.gleam`：符号身份与契约 — `Key`、opaque `Namespace`、`ScopedKey`、`KeySchema` 以及校验/作用域辅助函数。
-- `symbol_table.gleam`：组件本地动态语言式环境 — `Value`（`Dynamic`）、`OperationHandler`、`Binding(value, operations)`、opaque `SymbolTable` 及环境操作 `empty/bind/unbind/get/value/has_key/keys/rebind_value/call`。
+- `component/symbol_table.gleam`：组件本地动态语言式环境 — `Value`（`Dynamic`）、`OperationHandler`、`Binding(value, operations)`、opaque `SymbolTable` 及环境操作 `empty/bind/unbind/get/value/has_key/keys/rebind_value/call`。
 - `provider_index.gleam`：分布式路由与 claims 索引 — opaque `ProviderIndex(provider)`、依赖 provider 映射别名 `DependencyProviders(provider)`、`new_providers/claim/publish/withdraw_provider/resolve/is_published`。
 - `component/id.gleam`：不透明组件身份与运行时拥有的 id 分配 — opaque `ComponentId`、opaque `Generator`、`new_generator/allocate/compare/format`；只能通过生成器分配，无 `Int` 互转，`format` 仅用于显示，`compare` 用于确定性排序。
 - `effect.gleam`：effect 协议与 schema 构建 — `Effect/EffectOp（Provide/Call/Instantiate/RunCustom/Done/Abort）/EffectFeedback/Undo`、`ComponentSchema`、`SchemaBuilder`、`advance/provide/decode_outcome/register_undo`。

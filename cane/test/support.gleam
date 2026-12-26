@@ -1,6 +1,9 @@
 import cane/component
 import cane/component/id.{type ComponentId}
 import cane/component/schema as cs
+import cane/component/symbol_table.{
+  type OperationArg, type OperationOutcome, type Value,
+}
 import cane/component/yield
 import cane/core
 import cane/effect as eff
@@ -9,7 +12,6 @@ import cane/key.{type Key, type KeySchema}
 import cane/protocol
 import cane/runtime/actor as rt
 import cane/runtime/process
-import cane/symbol_table.{type OperationArg, type OperationOutcome, type Value}
 import gleam/dynamic.{type Dynamic, nil}
 import gleam/dynamic/decode
 import gleam/list

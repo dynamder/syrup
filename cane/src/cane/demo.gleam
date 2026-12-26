@@ -2,6 +2,7 @@
 
 import cane/component/id
 import cane/component/schema as cs
+import cane/component/symbol_table.{type Value}
 import cane/component/yield.{type Handle, yield}
 import cane/core
 import cane/effect as eff
@@ -10,7 +11,6 @@ import cane/key.{
   namespace_label,
 }
 import cane/runtime/process
-import cane/symbol_table.{type Value}
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/option.{None, Some}

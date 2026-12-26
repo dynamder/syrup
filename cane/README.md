@@ -17,7 +17,7 @@ Cane is a Gleam component runtime built on a layered lifecycle state machine and
 - `core.settle(core)` waits until the core has converged and returns the errors accumulated since the previous reply. Convergence itself is driven by the core from client mutations, component events, and crashes; `settle` never advances the state machine on its own.
 - `core.lookup(core, caller, key)` resolves `key` within the caller component's schema namespace and reads the published provider value.
 - `cane/key` defines `Key`, opaque `Namespace`, `ScopedKey`, `KeySchema`, and their validation/scoping helpers.
-- `cane/symbol_table` defines `Value` (`Dynamic`), the `OperationArg` and `OperationOutcome` aliases that keep the handler's dynamics distinct, `OperationHandler`, `Binding(value, operations)`, and the opaque local `SymbolTable` environment with `empty`, `bind`, `unbind`, `get`, `value`, `has_key`, `keys`, `rebind_value`, and `call`.
+- `cane/component/symbol_table` defines `Value` (`Dynamic`), the `OperationArg` and `OperationOutcome` aliases that keep the handler's dynamics distinct, `OperationHandler`, `Binding(value, operations)`, and the opaque local `SymbolTable` environment with `empty`, `bind`, `unbind`, `get`, `value`, `has_key`, `keys`, `rebind_value`, and `call`.
 - `cane/provider_index` defines the generic `ProviderIndex(provider)` for provider claims, publications, resolution, and withdrawal, plus the `DependencyProviders(provider)` mapping alias (`Dict(Key, provider)` from declared dependency keys to provider component ids).
 - `eff.schema(name, effect)` starts a `SchemaBuilder`; pipe through `in_namespace`, `required`, `provides`, and `operation`, then finish with `build`.
 - `eff.EffectOp` is the flattened effect result with `Provide`, `Call`, `Instantiate`, `RunCustom`, `Done`, and `Abort`. `eff.EffectFeedback` carries `Nothing`, `Value`, `Component`, and `Custom`; `eff.Undo` records `RemoveOwnBinding`, `RestoreProviderValue`, `RetireChild`, and `CustomUndo` on a LIFO stack.
@@ -124,7 +124,7 @@ Every `ComponentSchema` carries an opaque `Namespace`. Registry providers, claim
 - Decoding a stored `Value` simply calls the user's decoder.
 - `eff.decode_outcome(decoder, feedback)` decodes only `EffectFeedback::Value`; `EffectFeedback::Custom`, `EffectFeedback::Component`, and `EffectFeedback::Nothing` are errors, so side-effect results are never mistaken for key values.
 
-The kernel does not interpret key semantics. An `OperationHandler` (defined in `cane/symbol_table`) is `fn(OperationArg, Option(Value)) -> Result(#(Value, OperationOutcome), String)`: it receives the operation argument and the current binding value, and returns the new binding value plus an outcome that is fed back to the caller and never stored as a key value. `OperationArg` and `OperationOutcome` are aliases of `Dynamic` that mark intent, so the argument, the bound value, and the caller's outcome are never interchangeable. `eff.Call(key, op, arg)` selects the handler from the provider's local binding by key then op; missing keys, bindings, or handlers surface explicit call errors.
+The kernel does not interpret key semantics. An `OperationHandler` (defined in `cane/component/symbol_table`) is `fn(OperationArg, Option(Value)) -> Result(#(Value, OperationOutcome), String)`: it receives the operation argument and the current binding value, and returns the new binding value plus an outcome that is fed back to the caller and never stored as a key value. `OperationArg` and `OperationOutcome` are aliases of `Dynamic` that mark intent, so the argument, the bound value, and the caller's outcome are never interchangeable. `eff.Call(key, op, arg)` selects the handler from the provider's local binding by key then op; missing keys, bindings, or handlers surface explicit call errors.
 
 ## Replacement and dependent reactivation
 
@@ -162,7 +162,7 @@ sh scripts/check_gate.sh
 Project layout, in the spirit of the Gleam stdlib (one important type plus its operations per module, companion modules only for distinct important types):
 
 - `cane/key`: symbol identity and contracts — `Key`, opaque `Namespace`, `ScopedKey`, `KeySchema`, validation and scoping helpers.
-- `cane/symbol_table`: local dynamic-language-style environment — `Value`, `OperationHandler`, `Binding(value, operations)`, and opaque `SymbolTable` with its environment operations.
+- `cane/component/symbol_table`: local dynamic-language-style environment — `Value`, `OperationHandler`, `Binding(value, operations)`, and opaque `SymbolTable` with its environment operations.
 - `cane/provider_index`: distributed routing and claims index — opaque `ProviderIndex(provider)`, `DependencyProviders(provider)`, claims/publication/resolution/withdrawal.
 - `cane/component/id`: opaque component identity — `ComponentId`, opaque `Generator`, `new_generator`, `allocate`, `compare`, `format`; runtime-owned allocation with no integer conversion.
 - `cane/effect`: effect protocol and schema builder — `Effect`, `EffectOp`, `EffectFeedback`, `Undo`, `ComponentSchema`, `SchemaBuilder`, `advance`, `provide`, `decode_outcome`, `register_undo`.

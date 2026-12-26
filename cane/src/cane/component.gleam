@@ -4,6 +4,9 @@
 
 import cane/component/id.{type ComponentId}
 import cane/component/peer
+import cane/component/symbol_table.{
+  type OperationArg, type OperationOutcome, type SymbolTable, type Value,
+}
 import cane/effect as eff
 import cane/key.{type Key}
 import cane/protocol.{
@@ -15,9 +18,6 @@ import cane/protocol.{
 import cane/provider_index.{type DependencyProviders, restricted_to}
 import cane/runtime/actor as rt
 import cane/runtime/process
-import cane/symbol_table.{
-  type OperationArg, type OperationOutcome, type SymbolTable, type Value,
-}
 import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}

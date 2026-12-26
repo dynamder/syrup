@@ -2,9 +2,11 @@
 
 import cane/component/id.{type ComponentId}
 import cane/component/peer
+import cane/component/symbol_table.{
+  type OperationArg, type OperationHandler, type Value,
+}
 import cane/key.{type Key, type KeySchema, type Namespace, default_namespace}
 import cane/runtime/process
-import cane/symbol_table.{type OperationArg, type OperationHandler, type Value}
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/list

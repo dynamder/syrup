@@ -1,10 +1,12 @@
 import cane/component/id.{type ComponentId}
+import cane/component/symbol_table.{
+  type OperationArg, type OperationOutcome, type Value,
+}
 import cane/core
 import cane/effect as eff
 import cane/protocol
 import cane/runtime/process
 import cane/supervisor
-import cane/symbol_table.{type OperationArg, type OperationOutcome, type Value}
 import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/option.{type Option, None, Some}

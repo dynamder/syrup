@@ -1,4 +1,7 @@
 import cane/component/schema as cs
+import cane/component/symbol_table.{
+  type OperationArg, type OperationHandler, type OperationOutcome, type Value,
+}
 import cane/component/yield
 import cane/core
 import cane/effect as eff
@@ -6,9 +9,6 @@ import cane/key.{
   type KeySchema, type Namespace, default_namespace, key_schema, named_namespace,
 }
 import cane/runtime/process
-import cane/symbol_table.{
-  type OperationArg, type OperationHandler, type OperationOutcome, type Value,
-}
 import gleam/dict
 import gleam/dynamic
 import gleam/option.{None, Some}

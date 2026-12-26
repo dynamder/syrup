@@ -1,11 +1,13 @@
 //// Actor message protocol and cross-layer result/error vocabulary.
 
 import cane/component/id.{type ComponentId}
+import cane/component/symbol_table.{
+  type OperationArg, type OperationOutcome, type Value,
+}
 import cane/effect.{type ComponentSchema}
 import cane/key.{type Key}
 import cane/provider_index.{type DependencyProviders}
 import cane/runtime/process
-import cane/symbol_table.{type OperationArg, type OperationOutcome, type Value}
 import gleam/option.{type Option}
 
 pub const request_timeout_ms = 5000
