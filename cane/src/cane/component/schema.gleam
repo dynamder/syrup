@@ -1,13 +1,13 @@
 //// User-side schema declaration pipeline: builds `effect.ComponentSchema` from
-//// `KeySchema` contracts and a `cane/yield` body by delegating to `cane/effect`.
+//// `KeySchema` contracts and a `cane/component/yield` body by delegating to `cane/effect`.
 
+import cane/component/peer
+import cane/component/yield
 import cane/effect as eff
 import cane/key.{type Key, type KeySchema, type Namespace, default_namespace}
-import cane/peer
 import cane/symbol_table.{
   type OperationArg, type OperationHandler, type OperationOutcome, type Value,
 }
-import cane/yield
 import gleam/list
 import gleam/option.{type Option, None, Some}
 

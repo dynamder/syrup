@@ -1,5 +1,5 @@
 import cane/component
-import cane/component_id.{type ComponentId}
+import cane/component/id.{type ComponentId}
 import cane/core
 import cane/env
 import cane/key.{default_namespace}

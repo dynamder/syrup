@@ -1,6 +1,7 @@
 import cane/component
-import cane/component_id.{type ComponentId}
-import cane/component_schema as cs
+import cane/component/id.{type ComponentId}
+import cane/component/schema as cs
+import cane/component/yield
 import cane/core
 import cane/effect as eff
 import cane/env
@@ -9,7 +10,6 @@ import cane/protocol
 import cane/runtime/actor as rt
 import cane/runtime/process
 import cane/symbol_table.{type OperationArg, type OperationOutcome, type Value}
-import cane/yield
 import gleam/dynamic.{type Dynamic, nil}
 import gleam/dynamic/decode
 import gleam/list
@@ -17,7 +17,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 
 pub fn start_component(
-  id: component_id.ComponentId,
+  id: id.ComponentId,
   schema: eff.ComponentSchema,
   core: process.ActorRef(protocol.CoreMessage),
 ) -> component.ComponentHandle {
@@ -33,10 +33,10 @@ pub fn start_component(
 
 pub fn add_component(
   environment: env.Env,
-  parent: Option(component_id.ComponentId),
+  parent: Option(id.ComponentId),
   schema: eff.ComponentSchema,
   handle: component.ComponentHandle,
-) -> #(env.Env, component_id.ComponentId) {
+) -> #(env.Env, id.ComponentId) {
   let #(with_id, id) = env.allocate_id(environment)
   #(env.insert_component(with_id, id, parent, schema, handle), id)
 }
@@ -165,19 +165,19 @@ pub fn custom_then_provide_effect(
   })
 }
 
-pub fn allocate_ids(count: Int) -> List(component_id.ComponentId) {
-  allocate_ids_loop(component_id.new_generator(), count, [])
+pub fn allocate_ids(count: Int) -> List(id.ComponentId) {
+  allocate_ids_loop(id.new_generator(), count, [])
 }
 
 fn allocate_ids_loop(
-  generator: component_id.Generator,
+  generator: id.Generator,
   remaining: Int,
-  acc: List(component_id.ComponentId),
-) -> List(component_id.ComponentId) {
+  acc: List(id.ComponentId),
+) -> List(id.ComponentId) {
   case remaining <= 0 {
     True -> list.reverse(acc)
     False -> {
-      let #(id, next) = component_id.allocate(generator)
+      let #(id, next) = id.allocate(generator)
       allocate_ids_loop(next, remaining - 1, [id, ..acc])
     }
   }

@@ -1,8 +1,8 @@
 //// Effect protocol, feedback, undo, schemas, and typed key helpers.
 
-import cane/component_id.{type ComponentId}
+import cane/component/id.{type ComponentId}
+import cane/component/peer
 import cane/key.{type Key, type KeySchema, type Namespace, default_namespace}
-import cane/peer
 import cane/runtime/process
 import cane/symbol_table.{type OperationArg, type OperationHandler, type Value}
 import gleam/dict.{type Dict}

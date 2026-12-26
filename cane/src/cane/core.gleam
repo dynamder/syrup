@@ -2,7 +2,7 @@
 //// resolution, and scheduling; it never stores binding values.
 
 import cane/component
-import cane/component_id.{type ComponentId}
+import cane/component/id.{type ComponentId}
 import cane/effect.{type ComponentSchema}
 import cane/env
 import cane/key.{type Key}

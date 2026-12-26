@@ -1,7 +1,7 @@
 //// Pure environment registry, claims, dependency resolution, and scheduling.
 
 import cane/component
-import cane/component_id.{
+import cane/component/id.{
   type ComponentId, type Generator, allocate, compare, new_generator,
 }
 import cane/effect.{type ComponentSchema, optional_keys, required_keys}

@@ -1,12 +1,12 @@
-import cane/component_id.{type ComponentId}
-import cane/component_schema as cs
+import cane/component/id.{type ComponentId}
+import cane/component/peer
+import cane/component/schema as cs
+import cane/component/yield
 import cane/core
 import cane/effect as eff
 import cane/key.{default_namespace, key_schema}
-import cane/peer
 import cane/protocol
 import cane/runtime/process
-import cane/yield
 import gleam/dynamic
 import gleam/list
 import gleam/option.{None}

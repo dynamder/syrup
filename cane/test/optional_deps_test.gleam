@@ -1,9 +1,9 @@
-import cane/component_schema as cs
+import cane/component/schema as cs
+import cane/component/yield
 import cane/core
 import cane/effect as eff
 import cane/key.{default_namespace, key_schema}
 import cane/runtime/process
-import cane/yield
 import gleam/dynamic
 import gleam/option.{None}
 import support

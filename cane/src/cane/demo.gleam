@@ -1,7 +1,8 @@
 //// Human-runnable demo of the cane runtime using real OTP processes.
 
-import cane/component_id
-import cane/component_schema as cs
+import cane/component/id
+import cane/component/schema as cs
+import cane/component/yield.{type Handle, yield}
 import cane/core
 import cane/effect as eff
 import cane/key.{
@@ -10,7 +11,6 @@ import cane/key.{
 }
 import cane/runtime/process
 import cane/symbol_table.{type Value}
-import cane/yield.{type Handle, yield}
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/option.{None, Some}
@@ -95,7 +95,7 @@ fn instantiate_child(
     let feedback = yield(handle, fn() { eff.Instantiate(child) })
     case feedback {
       eff.Component(child_id) -> {
-        process.send(report, component_id.format(child_id))
+        process.send(report, id.format(child_id))
         Nil
       }
       _ -> {
@@ -110,7 +110,7 @@ fn instantiate_child(
 fn insert(
   runtime: core.CoreHandle,
   schema: eff.ComponentSchema,
-) -> component_id.ComponentId {
+) -> id.ComponentId {
   let assert Ok(outcome) = core.insert(runtime, None, schema)
   assert outcome.errors == []
   outcome.value
@@ -119,7 +119,7 @@ fn insert(
 fn lookup_value(
   decoder: fn(Value) -> Result(a, String),
   runtime: core.CoreHandle,
-  caller: component_id.ComponentId,
+  caller: id.ComponentId,
   key_name: String,
 ) -> a {
   let assert Ok(outcome) = core.lookup(runtime, caller, key_name)

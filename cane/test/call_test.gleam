@@ -1,4 +1,4 @@
-import cane/component_id.{type ComponentId}
+import cane/component/id.{type ComponentId}
 import cane/core
 import cane/effect as eff
 import cane/protocol

@@ -22,13 +22,13 @@ Cane is a Gleam component runtime built on a layered lifecycle state machine and
 - `eff.schema(name, effect)` starts a `SchemaBuilder`; pipe through `in_namespace`, `required`, `provides`, and `operation`, then finish with `build`.
 - `eff.EffectOp` is the flattened effect result with `Provide`, `Call`, `Instantiate`, `RunCustom`, `Done`, and `Abort`. `eff.EffectFeedback` carries `Nothing`, `Value`, `Component`, and `Custom`; `eff.Undo` records `RemoveOwnBinding`, `RestoreProviderValue`, `RetireChild`, and `CustomUndo` on a LIFO stack.
 - `eff.provide` and `eff.decode_outcome` are the typed key helpers.
-- `cane/component_id` defines opaque `ComponentId` and opaque `Generator`. Ids are allocated only by the runtime through `env.allocate_id` / `env.insert_component` (used by `core.insert` and `ComponentRequestedChildInstantiation`); standalone actors and tests use an isolated `component_id.new_generator()` plus `component_id.allocate`. There is no `Int` <-> `ComponentId` conversion. Compare ids with `==`, sort with `component_id.compare`, and use `component_id.format` for display only (never parse it back).
+- `cane/component/id` defines opaque `ComponentId` and opaque `Generator`. Ids are allocated only by the runtime through `env.allocate_id` / `env.insert_component` (used by `core.insert` and `ComponentRequestedChildInstantiation`); standalone actors and tests use an isolated `component_id.new_generator()` plus `component_id.allocate`. There is no `Int` <-> `ComponentId` conversion. Compare ids with `==`, sort with `component_id.compare`, and use `component_id.format` for display only (never parse it back).
 
 ## Writing components
 
-`cane/component_schema` is the user-side declaration layer: it assembles a `ComponentSchema` from `KeySchema` contracts and delegates every field to the kernel `eff.schema` builder. `cs.start(body)` registers a coroutine body of type `fn(yield.Handle) -> Nil`; a builder without `start` completes immediately with `eff.Done`.
+`cane/component/schema` is the user-side declaration layer: it assembles a `ComponentSchema` from `KeySchema` contracts and delegates every field to the kernel `eff.schema` builder. `cs.start(body)` registers a coroutine body of type `fn(yield.Handle) -> Nil`; a builder without `start` completes immediately with `eff.Done`.
 
-`cane/yield` gives the component body coroutine shape:
+`cane/component/yield` gives the component body coroutine shape:
 
 - The body is an ordinary Gleam function: use `case`, recursion, and higher-order helpers freely.
 - `yield(handle, fn() { op })` takes a lazy thunk, evaluates it in the body worker process, hands the kernel exactly one `eff.EffectOp`, and returns the kernel feedback.
@@ -42,11 +42,11 @@ Cane is a Gleam component runtime built on a layered lifecycle state machine and
 ### Minimal example
 
 ```gleam
-import cane/component_schema as cs
+import cane/component/schema as cs
 import cane/core
 import cane/effect as eff
 import cane/key
-import cane/yield.{type Handle, yield}
+import cane/component/yield.{type Handle, yield}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/option.{None, Some}
@@ -164,10 +164,10 @@ Project layout, in the spirit of the Gleam stdlib (one important type plus its o
 - `cane/key`: symbol identity and contracts — `Key`, opaque `Namespace`, `ScopedKey`, `KeySchema`, validation and scoping helpers.
 - `cane/symbol_table`: local dynamic-language-style environment — `Value`, `OperationHandler`, `Binding(value, operations)`, and opaque `SymbolTable` with its environment operations.
 - `cane/provider_index`: distributed routing and claims index — opaque `ProviderIndex(provider)`, `DependencyProviders(provider)`, claims/publication/resolution/withdrawal.
-- `cane/component_id`: opaque component identity — `ComponentId`, opaque `Generator`, `new_generator`, `allocate`, `compare`, `format`; runtime-owned allocation with no integer conversion.
+- `cane/component/id`: opaque component identity — `ComponentId`, opaque `Generator`, `new_generator`, `allocate`, `compare`, `format`; runtime-owned allocation with no integer conversion.
 - `cane/effect`: effect protocol and schema builder — `Effect`, `EffectOp`, `EffectFeedback`, `Undo`, `ComponentSchema`, `SchemaBuilder`, `advance`, `provide`, `decode_outcome`, `register_undo`.
-- `cane/yield`: coroutine-shaped component body — opaque `Handle`, `yield`, and `run`; the body runs in a worker process and each `yield` hands the kernel one op.
-- `cane/component_schema`: user-side schema declaration layer — `new`, `in_namespace`, `required`, `provides`, `operation`, `start`, `build`, `read`, `write`; delegates to `eff.schema`.
+- `cane/component/yield`: coroutine-shaped component body — opaque `Handle`, `yield`, and `run`; the body runs in a worker process and each `yield` hands the kernel one op.
+- `cane/component/schema`: user-side schema declaration layer — `new`, `in_namespace`, `required`, `provides`, `operation`, `start`, `build`, `read`, `write`; delegates to `eff.schema`.
 - `cane/env`: environment — component registry, lifecycle, scheduling, runtime-owned `ComponentId` allocation, and `ProviderIndex`.
 - `cane/component`: component actor — lifecycle phase, effect iterator, local `SymbolTable`, undo stack, committed dependency providers.
 - `cane/core`: core orchestrator actor; `cane/protocol`: actor messages and cross-layer results/errors; `cane/supervisor`: fixed runtime supervision; `cane/demo`: human-runnable demo.

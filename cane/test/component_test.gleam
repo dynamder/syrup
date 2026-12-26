@@ -1,5 +1,5 @@
 import cane/component
-import cane/component_id.{type ComponentId}
+import cane/component/id.{type ComponentId}
 import cane/effect as eff
 import cane/protocol
 import cane/provider_index.{type DependencyProviders}
