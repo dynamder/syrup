@@ -1,5 +1,5 @@
-//// Runtime helpers for supervised startup, component wiring, typed lookups,
-//// channels, and bounded expectations.
+//// Runtime helpers: supervised start/stop, component wiring, typed lookups,
+//// channel bundles, and bounded waits.
 
 import cane
 import cane/component/id.{type ComponentId}
@@ -103,25 +103,34 @@ pub fn expect_absent(
   }
 }
 
-fn new_channel() -> #(process.Subject(a), cane_process.ActorRef(a)) {
+fn new_channel() -> #(
+  process.Subject(trace.Message),
+  cane_process.ActorRef(trace.Message),
+) {
   let subject = process.new_subject()
   #(subject, cane_process.coerce_ref(subject))
 }
 
 pub fn open_channels() -> #(trace.Subjects, trace.Channels) {
-  let #(ledger_subject, ledger_ref) = new_channel()
-  let #(progress_subject, progress_ref) = new_channel()
-  let #(events_subject, events_ref) = new_channel()
+  let #(config_subject, config_ref) = new_channel()
+  let #(logger_subject, logger_ref) = new_channel()
+  let #(service_subject, service_ref) = new_channel()
+  let #(child_subject, child_ref) = new_channel()
+  let #(metrics_subject, metrics_ref) = new_channel()
   #(
     trace.Subjects(
-      ledger: ledger_subject,
-      progress: progress_subject,
-      events: events_subject,
+      config: config_subject,
+      logger: logger_subject,
+      service: service_subject,
+      child: child_subject,
+      metrics: metrics_subject,
     ),
     trace.Channels(
-      ledger: ledger_ref,
-      progress: progress_ref,
-      events: events_ref,
+      config: config_ref,
+      logger: logger_ref,
+      service: service_ref,
+      child: child_ref,
+      metrics: metrics_ref,
     ),
   )
 }
@@ -133,13 +142,6 @@ pub fn expect(subject: process.Subject(a)) -> a {
 
 pub fn expect_many(subject: process.Subject(a), count: Int) -> List(a) {
   collect(subject, count, [])
-}
-
-pub fn expect_silent(subject: process.Subject(a)) -> Bool {
-  case process.receive(subject, 0) {
-    Ok(_) -> False
-    Error(_) -> True
-  }
 }
 
 fn collect(
