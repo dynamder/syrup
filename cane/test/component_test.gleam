@@ -113,14 +113,20 @@ fn await_event(
 }
 
 fn send_load(handle: component.ComponentHandle) -> Nil {
-  component.send(handle, protocol.CoreRequestedComponentLoad(dict.new()))
+  component.send(
+    handle,
+    protocol.CoreRequestedComponentLoad(dict.new(), dict.new()),
+  )
 }
 
 fn send_load_with(
   handle: component.ComponentHandle,
   providers: DependencyProviders(ComponentId),
 ) -> Nil {
-  component.send(handle, protocol.CoreRequestedComponentLoad(providers))
+  component.send(
+    handle,
+    protocol.CoreRequestedComponentLoad(providers, dict.new()),
+  )
 }
 
 fn send_stop(handle: component.ComponentHandle) -> Nil {

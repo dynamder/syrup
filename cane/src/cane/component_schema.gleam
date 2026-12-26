@@ -3,6 +3,7 @@
 
 import cane/effect as eff
 import cane/key.{type Key, type KeySchema, type Namespace, default_namespace}
+import cane/peer
 import cane/symbol_table.{
   type OperationArg, type OperationHandler, type OperationOutcome, type Value,
 }
@@ -19,6 +20,7 @@ pub opaque type ComponentSchemaBuilder {
     provides: List(KeySchema),
     operations: List(#(Key, String, OperationHandler)),
     body: Option(fn(yield.Handle) -> Nil),
+    on_event: Option(fn(peer.Event) -> Nil),
   )
 }
 
@@ -33,6 +35,7 @@ pub fn new(name: String) -> ComponentSchemaBuilder {
     provides: [],
     operations: [],
     body: None,
+    on_event: None,
   )
 }
 
@@ -92,6 +95,14 @@ pub fn start(
   ComponentSchemaBuilder(..b, body: Some(body))
 }
 
+/// Registers a synchronous handler for dependency handle changes.
+pub fn on_event(
+  b: ComponentSchemaBuilder,
+  handler: fn(peer.Event) -> Nil,
+) -> ComponentSchemaBuilder {
+  ComponentSchemaBuilder(..b, on_event: Some(handler))
+}
+
 /// Assembles the schema; when `start` was never called the body does nothing and
 /// finishes with an implicit `eff.Done`.
 pub fn build(b: ComponentSchemaBuilder) -> eff.ComponentSchema {
@@ -111,7 +122,11 @@ pub fn build(b: ComponentSchemaBuilder) -> eff.ComponentSchema {
       let #(key, op, handler) = entry
       eff.operation(acc, key, op, handler)
     })
-  eff.build(with_operations)
+  let with_events = case b.on_event {
+    Some(handler) -> eff.on_event(with_operations, handler)
+    None -> with_operations
+  }
+  eff.build(with_events)
 }
 
 /// Keeps the binding value unchanged and returns `respond`'s outcome; fails

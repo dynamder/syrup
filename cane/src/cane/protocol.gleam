@@ -110,6 +110,11 @@ pub type ComponentEvent {
 pub type ComponentMessage {
   CoreRequestedComponentLoad(
     dependency_providers: DependencyProviders(ComponentId),
+    dependency_refs: DependencyProviders(process.ActorRef(ComponentMessage)),
+  )
+  CoreRequestedDependencyProvidersUpdate(
+    dependency_providers: DependencyProviders(ComponentId),
+    dependency_refs: DependencyProviders(process.ActorRef(ComponentMessage)),
   )
   CoreRequestedComponentStop
   CoreGrantedUnloadContinuation

@@ -442,16 +442,16 @@ fn event_applied(
     protocol.ComponentWaitedForCustomResult(id) ->
       schedule(CoreState(..state, env: env.loading_ack(state.env, id)))
     protocol.ComponentEnteredActiveState(id, keys) ->
-      schedule(CoreState(..state, env: env.activate(state.env, id, keys)))
+      kick_settle(CoreState(..state, env: env.activate(state.env, id, keys)))
     protocol.ComponentEnteredUnloadingState(id, errors, blocked) -> {
       let next = env.enter_unloading(state.env, id, blocked)
       let errors = list.append(state.errors, errors)
-      schedule(CoreState(..state, env: next, errors: errors))
+      kick_settle(CoreState(..state, env: next, errors: errors))
     }
     protocol.ComponentEnteredInactiveState(id, errors) -> {
       let next = env.became_inactive(state.env, id)
       let errors = list.append(state.errors, errors)
-      schedule(CoreState(..state, env: next, errors: errors))
+      kick_settle(CoreState(..state, env: next, errors: errors))
     }
     protocol.ComponentResolvedDependencyKey(provider) ->
       resolved(state, provider)
@@ -487,10 +487,23 @@ fn run_actions(state: CoreState, actions: List(env.Action)) -> CoreState {
     state,
     fn(state: CoreState, action: env.Action) -> CoreState {
       case action {
-        env.StartComponent(h, dependency_providers) -> {
+        env.StartComponent(h, dependency_providers, dependency_refs) -> {
           component.send(
             h,
-            protocol.CoreRequestedComponentLoad(dependency_providers),
+            protocol.CoreRequestedComponentLoad(
+              dependency_providers,
+              dependency_refs,
+            ),
+          )
+          state
+        }
+        env.UpdateDependencyProviders(h, dependency_providers, dependency_refs) -> {
+          component.send(
+            h,
+            protocol.CoreRequestedDependencyProvidersUpdate(
+              dependency_providers,
+              dependency_refs,
+            ),
           )
           state
         }

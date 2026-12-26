@@ -187,7 +187,10 @@ pub fn one_op_per_advance_test() -> Nil {
   let schema =
     eff.schema("advance-checker", fn() { yield.run(body) }) |> eff.build()
   let handle = support.start_component(id, schema, core_ref)
-  component.send(handle, protocol.CoreRequestedComponentLoad(dict.new()))
+  component.send(
+    handle,
+    protocol.CoreRequestedComponentLoad(dict.new(), dict.new()),
+  )
   let waited = collect_waited_until_active(events, 0)
   let payload_ops = drain_ref(ops, 0)
   assert waited + 1 == 6
@@ -551,7 +554,10 @@ pub fn stop_during_spin_cleans_body_test() -> Nil {
   }
   let schema = cs.new("spinner") |> cs.start(body) |> cs.build()
   let handle = support.start_component(id, schema, core_ref)
-  component.send(handle, protocol.CoreRequestedComponentLoad(dict.new()))
+  component.send(
+    handle,
+    protocol.CoreRequestedComponentLoad(dict.new(), dict.new()),
+  )
   let assert Ok(body_pid) = process.receive(pid_ref, 1500)
   let assert Ok(release) = process.receive(release_report, 1500)
   let assert Ok(first_tick) = process.receive(spinning, 1500)
@@ -692,7 +698,10 @@ pub fn abandon_chain_unloads_and_cleans_body_test() -> Nil {
     |> cs.start(body)
     |> cs.build()
   let handle = support.start_component(consumer_id, schema, core_ref)
-  component.send(handle, protocol.CoreRequestedComponentLoad(initial))
+  component.send(
+    handle,
+    protocol.CoreRequestedComponentLoad(initial, dict.new()),
+  )
   let assert Ok(release) = process.receive(gate_entered, 2000)
   let assert Ok(body_pid) = process.receive(pid_ref, 1000)
   let assert Ok(_) =

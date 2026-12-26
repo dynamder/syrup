@@ -5,6 +5,7 @@
 import cane/component_id.{type ComponentId}
 import cane/effect as eff
 import cane/key.{type Key}
+import cane/peer
 import cane/protocol.{
   type CoreError, type EnvError, CallFailed, CallProviderMissing,
   CoreComponentStartFailed, CoreEnvError, CoreUnavailable, CustomFailed,
@@ -14,7 +15,9 @@ import cane/protocol.{
 import cane/provider_index.{type DependencyProviders, restricted_to}
 import cane/runtime/actor as rt
 import cane/runtime/process
-import cane/symbol_table.{type OperationArg, type SymbolTable, type Value}
+import cane/symbol_table.{
+  type OperationArg, type OperationOutcome, type SymbolTable, type Value,
+}
 import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -40,6 +43,9 @@ type ActorState {
     stopping: Bool,
     bindings: SymbolTable,
     committed_dependency_providers: DependencyProviders(ComponentId),
+    dependency_refs: DependencyProviders(
+      process.ActorRef(protocol.ComponentMessage),
+    ),
     undo: List(eff.Undo),
     phase: Phase,
   )
@@ -68,6 +74,7 @@ pub fn start(args: StartArgs) -> actor.StartResult(ComponentHandle) {
       stopping: False,
       bindings: symbol_table.empty(),
       committed_dependency_providers: dict.new(),
+      dependency_refs: dict.new(),
       undo: [],
       phase: Inactive,
     )
@@ -87,17 +94,27 @@ fn handle_message(
   message: protocol.ComponentMessage,
 ) -> actor.Next(ActorState, protocol.ComponentMessage) {
   case message {
-    protocol.CoreRequestedComponentLoad(dependency_providers) -> {
+    protocol.CoreRequestedComponentLoad(dependency_providers, dependency_refs) -> {
       let effect = state.schema.effect()
       let state = ActorState(..state, stopping: False, undo: [])
       let state =
         ActorState(
           ..state,
           committed_dependency_providers: dependency_providers,
+          dependency_refs: dependency_refs,
           phase: Loading(effect, eff.Nothing),
         )
       actor.continue(run_loading(state))
     }
+    protocol.CoreRequestedDependencyProvidersUpdate(
+      dependency_providers,
+      dependency_refs,
+    ) ->
+      actor.continue(apply_dependency_update(
+        state,
+        dependency_providers,
+        dependency_refs,
+      ))
     protocol.CoreRequestedComponentStop -> actor.continue(request_stop(state))
     protocol.CoreGrantedUnloadContinuation -> actor.continue(unload_all(state))
     protocol.CoreRequestedKeyResolution(key) -> {
@@ -511,7 +528,113 @@ fn activate(state: ActorState) -> ActorState {
   let keys = symbol_table.keys(state.bindings) |> list.sort(string.compare)
   let state = ActorState(..state, phase: Active)
   emit(state, protocol.ComponentEnteredActiveState(state.id, keys))
-  state
+  deliver_initial_dependencies(state)
+}
+
+fn deliver_initial_dependencies(state: ActorState) -> ActorState {
+  state.dependency_refs
+  |> dict.to_list
+  |> list.sort(fn(left, right) { string.compare(left.0, right.0) })
+  |> list.fold(state, fn(state: ActorState, pair) {
+    let #(key, handle) = pair
+    deliver_event(state, peer.DependencyAdded(key, provider_peer(handle)))
+  })
+}
+
+type DependencyChange {
+  ProviderRemoved(Key)
+  ProviderAdded(Key)
+}
+
+fn apply_dependency_update(
+  state: ActorState,
+  dependency_providers: DependencyProviders(ComponentId),
+  dependency_refs: DependencyProviders(
+    process.ActorRef(protocol.ComponentMessage),
+  ),
+) -> ActorState {
+  let changes =
+    dependency_changes(
+      state.committed_dependency_providers,
+      dependency_providers,
+    )
+  let state =
+    ActorState(
+      ..state,
+      committed_dependency_providers: dependency_providers,
+      dependency_refs: dependency_refs,
+    )
+  list.fold(
+    changes,
+    state,
+    fn(state: ActorState, change: DependencyChange) -> ActorState {
+      case change {
+        ProviderRemoved(key) ->
+          deliver_event(state, peer.DependencyRemoved(key))
+        ProviderAdded(key) ->
+          case dict.get(state.dependency_refs, key) {
+            Ok(handle) ->
+              deliver_event(
+                state,
+                peer.DependencyAdded(key, provider_peer(handle)),
+              )
+            Error(_) -> state
+          }
+      }
+    },
+  )
+}
+
+fn dependency_changes(
+  previous: DependencyProviders(ComponentId),
+  next: DependencyProviders(ComponentId),
+) -> List(DependencyChange) {
+  list.append(dict.keys(previous), dict.keys(next))
+  |> list.unique
+  |> list.sort(string.compare)
+  |> list.flat_map(fn(key: Key) -> List(DependencyChange) {
+    case dict.get(previous, key), dict.get(next, key) {
+      Ok(old_provider), Ok(new_provider) if old_provider == new_provider -> []
+      Ok(_), Ok(_) -> [ProviderRemoved(key), ProviderAdded(key)]
+      Ok(_), Error(_) -> [ProviderRemoved(key)]
+      Error(_), Ok(_) -> [ProviderAdded(key)]
+      Error(_), Error(_) -> []
+    }
+  })
+}
+
+fn deliver_event(state: ActorState, event: peer.Event) -> ActorState {
+  case state.phase, state.schema.on_event {
+    Active, Some(handler) ->
+      case process.guard(fn() { handler(event) }) {
+        Ok(_) -> state
+        Error(reason) -> unload(state, [CustomFailed(state.id, reason)], True)
+      }
+    _, _ -> state
+  }
+}
+
+fn provider_peer(
+  handle: process.ActorRef(protocol.ComponentMessage),
+) -> peer.Peer {
+  peer.new(fn(key: Key, op: String, arg: OperationArg) -> Result(
+    OperationOutcome,
+    String,
+  ) {
+    case
+      process.safe_call(
+        handle,
+        protocol.call_timeout_ms,
+        fn(reply: process.ActorRef(protocol.CallResult)) -> protocol.ComponentMessage {
+          protocol.ComponentRequestedBindingCall(reply, key, op, arg)
+        },
+      )
+    {
+      Ok(Ok(#(_previous, outcome))) -> Ok(outcome)
+      Ok(Error(reason)) -> Error(reason)
+      Error(reason) -> Error(reason)
+    }
+  })
 }
 
 fn request_stop(state: ActorState) -> ActorState {
@@ -527,7 +650,11 @@ fn unload_all(state: ActorState) -> ActorState {
       let #(state, errors) = drain(state, state.undo, [])
       let state = ActorState(..state, phase: Inactive, undo: [])
       let state =
-        ActorState(..state, committed_dependency_providers: dict.new())
+        ActorState(
+          ..state,
+          committed_dependency_providers: dict.new(),
+          dependency_refs: dict.new(),
+        )
       emit(state, protocol.ComponentEnteredInactiveState(state.id, errors))
       state
     }

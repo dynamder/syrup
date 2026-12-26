@@ -61,7 +61,16 @@ pub opaque type Env {
 }
 
 pub type Action {
-  StartComponent(component.ComponentHandle, DependencyProviders(ComponentId))
+  StartComponent(
+    component.ComponentHandle,
+    DependencyProviders(ComponentId),
+    DependencyProviders(component.ComponentHandle),
+  )
+  UpdateDependencyProviders(
+    component.ComponentHandle,
+    DependencyProviders(ComponentId),
+    DependencyProviders(component.ComponentHandle),
+  )
   StopComponent(component.ComponentHandle)
   ContinueUnload(component.ComponentHandle)
   ShutdownComponent(ComponentId, component.ComponentHandle)
@@ -227,13 +236,17 @@ pub fn activate(env: Env, id: ComponentId, keys: List(Key)) -> Env {
     Error(_) -> env
     Ok(e) -> {
       let providers = publish(env.providers, id, e.schema.namespace, keys)
-      change(Env(..env, providers: providers), id, fn(e: Entry) -> Entry {
-        let pending = case e.pending {
-          PendingLoad -> PendingNone
-          _ -> e.pending
-        }
-        Entry(..e, life: LifecycleActive, pending: pending)
-      })
+      change(
+        Env(..env, state: Unstable, providers: providers),
+        id,
+        fn(e: Entry) -> Entry {
+          let pending = case e.pending {
+            PendingLoad -> PendingNone
+            _ -> e.pending
+          }
+          Entry(..e, life: LifecycleActive, pending: pending)
+        },
+      )
     }
   }
 }
@@ -259,7 +272,7 @@ pub fn enter_unloading(env: Env, id: ComponentId, block_retry: Bool) -> Env {
         Entry(..e, life: LifecycleUnloading, blocked_dependency_providers: mark)
       Entry(..e, pending: PendingNone)
     })
-  Env(..env, providers: withdraw_provider(env.providers, id))
+  Env(..env, state: Unstable, providers: withdraw_provider(env.providers, id))
 }
 
 pub fn component_crashed(env: Env, id: ComponentId) -> Result(Env, Nil) {
@@ -454,7 +467,11 @@ fn start_inactive(
             )
           #(
             put(Env(..env, providers: providers), id, e),
-            Some(StartComponent(e.handle, dependency_providers)),
+            Some(StartComponent(
+              e.handle,
+              dependency_providers,
+              dependency_refs(env, dependency_providers),
+            )),
           )
         }
       }
@@ -462,30 +479,90 @@ fn start_inactive(
 }
 
 fn live(env: Env, id: ComponentId, e: Entry) -> #(Env, Option(Action)) {
+  let required = required_keys(e.schema.deps)
+  let optional = optional_keys(e.schema.deps)
+  let resolved =
+    resolve_required_dependency_providers(env, e.schema.namespace, required)
   let dead =
     e.retired
-    || case
-      resolve_required_dependency_providers(
-        env,
-        e.schema.namespace,
-        required_keys(e.schema.deps),
-      )
-    {
+    || case resolved {
       Error(_) -> True
       Ok(required_providers) ->
         required_providers
-        != restricted_to(
-          e.committed_dependency_providers,
-          required_keys(e.schema.deps),
-        )
+        != restricted_to(e.committed_dependency_providers, required)
     }
   case dead {
-    False -> #(env, None)
     True -> {
       let e = Entry(..e, pending: PendingStop)
       #(put(env, id, e), Some(StopComponent(e.handle)))
     }
+    False ->
+      case e.life, resolved {
+        LifecycleActive, Ok(required_providers) ->
+          notify_optional_dependency_providers(
+            env,
+            id,
+            e,
+            required_providers,
+            optional,
+          )
+        _, _ -> #(env, None)
+      }
   }
+}
+
+fn notify_optional_dependency_providers(
+  env: Env,
+  id: ComponentId,
+  e: Entry,
+  required_providers: DependencyProviders(ComponentId),
+  optional: List(Key),
+) -> #(Env, Option(Action)) {
+  let current =
+    resolve_optional_dependencies(
+      env,
+      e.schema.namespace,
+      optional,
+      required_providers,
+    )
+  let unchanged =
+    restricted_to(current, optional)
+    == restricted_to(e.committed_dependency_providers, optional)
+  case unchanged {
+    True -> #(env, None)
+    False -> {
+      let e = Entry(..e, committed_dependency_providers: current)
+      #(
+        put(env, id, e),
+        Some(UpdateDependencyProviders(
+          e.handle,
+          current,
+          dependency_refs(env, current),
+        )),
+      )
+    }
+  }
+}
+
+fn dependency_refs(
+  env: Env,
+  providers: DependencyProviders(ComponentId),
+) -> DependencyProviders(component.ComponentHandle) {
+  providers
+  |> dict.to_list
+  |> list.fold(
+    dict.new(),
+    fn(
+      acc: DependencyProviders(component.ComponentHandle),
+      pair: #(Key, ComponentId),
+    ) -> DependencyProviders(component.ComponentHandle) {
+      let #(key, provider) = pair
+      case dict.get(env.entries, provider) {
+        Ok(e) -> dict.insert(acc, key, e.handle)
+        Error(_) -> acc
+      }
+    },
+  )
 }
 
 fn put(env: Env, id: ComponentId, e: Entry) -> Env {

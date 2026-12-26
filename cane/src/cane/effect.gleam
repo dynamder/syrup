@@ -2,12 +2,13 @@
 
 import cane/component_id.{type ComponentId}
 import cane/key.{type Key, type KeySchema, type Namespace, default_namespace}
+import cane/peer
 import cane/runtime/process
 import cane/symbol_table.{type OperationArg, type OperationHandler, type Value}
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/list
-import gleam/option.{type Option}
+import gleam/option.{type Option, None, Some}
 
 pub type Custom =
   fn() -> Dynamic
@@ -52,6 +53,7 @@ pub type ComponentSchema {
     provides: List(Key),
     effect: fn() -> Effect,
     operations: Dict(Key, Dict(String, OperationHandler)),
+    on_event: Option(fn(peer.Event) -> Nil),
   )
 }
 
@@ -69,6 +71,7 @@ pub fn schema(name: String, effect: fn() -> Effect) -> SchemaBuilder {
     provides: [],
     effect: effect,
     operations: dict.new(),
+    on_event: None,
   ))
 }
 
@@ -121,6 +124,16 @@ pub fn operation(
       operations: dict.insert(schema.operations, key, key_operations),
     ),
   )
+}
+
+/// Registers a synchronous handler for dependency handle changes; it runs in
+/// the component actor, so it must not block on itself.
+pub fn on_event(
+  builder: SchemaBuilder,
+  handler: fn(peer.Event) -> Nil,
+) -> SchemaBuilder {
+  let SchemaBuilder(schema) = builder
+  SchemaBuilder(ComponentSchema(..schema, on_event: Some(handler)))
 }
 
 pub fn build(builder: SchemaBuilder) -> ComponentSchema {

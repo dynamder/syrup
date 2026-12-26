@@ -175,7 +175,7 @@ pub fn namespace_env_partition_test() -> Nil {
   let starts =
     list.filter(actions, fn(action: env.Action) -> Bool {
       case action {
-        env.StartComponent(_, _) -> True
+        env.StartComponent(_, _, _) -> True
         _ -> False
       }
     })
