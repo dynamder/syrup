@@ -11,7 +11,7 @@ import cane/protocol.{
   DuplicateProvide, InstantiateFailed, UndeclaredProvide, UndoFailed,
   UndoProviderMissing,
 }
-import cane/provider_index.{type DependencyProviders}
+import cane/provider_index.{type DependencyProviders, restricted_to}
 import cane/runtime/actor as rt
 import cane/runtime/process
 import cane/symbol_table.{type OperationArg, type SymbolTable, type Value}
@@ -168,10 +168,10 @@ fn check_dependency_providers(state: ActorState) -> Result(Bool, String) {
   {
     Ok(Ok(current_providers)) ->
       Ok(
-        required_view(current_providers, state.schema.deps)
-        == required_view(
+        restricted_to(current_providers, eff.required_keys(state.schema.deps))
+        == restricted_to(
           state.committed_dependency_providers,
-          state.schema.deps,
+          eff.required_keys(state.schema.deps),
         ),
       )
     Ok(Error(_)) -> Error("dependency providers unavailable")
@@ -605,15 +605,6 @@ fn provider_for_key(state: ActorState, key: Key) -> Option(ComponentId) {
         _, _ -> None
       }
   }
-}
-
-fn required_view(
-  providers: DependencyProviders(ComponentId),
-  deps: List(Key),
-) -> DependencyProviders(ComponentId) {
-  dict.filter(providers, fn(key: Key, _provider: ComponentId) -> Bool {
-    list.contains(deps, key)
-  })
 }
 
 fn emit(state: ActorState, event: protocol.ComponentEvent) -> Nil {

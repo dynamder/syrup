@@ -43,18 +43,23 @@ pub fn in_namespace(
   ComponentSchemaBuilder(..b, namespace: namespace)
 }
 
+/// Appends required dependency schemas to the builder.
 pub fn requires(
   b: ComponentSchemaBuilder,
   schemas: List(KeySchema),
 ) -> ComponentSchemaBuilder {
-  ComponentSchemaBuilder(..b, deps: schemas)
+  ComponentSchemaBuilder(..b, deps: list.append(b.deps, schemas))
 }
 
+/// Appends dependency schemas that may be absent without blocking startup.
 pub fn optional(
   b: ComponentSchemaBuilder,
   schemas: List(KeySchema),
 ) -> ComponentSchemaBuilder {
-  ComponentSchemaBuilder(..b, optional_deps: schemas)
+  ComponentSchemaBuilder(
+    ..b,
+    optional_deps: list.append(b.optional_deps, schemas),
+  )
 }
 
 pub fn provides(

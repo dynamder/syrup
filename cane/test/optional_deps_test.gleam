@@ -35,8 +35,7 @@ pub fn optional_dependency_missing_starts_component_test() -> Nil {
       Nil
     })
     |> cs.build()
-  assert schema.deps == []
-  assert schema.optional_deps == ["absent"]
+  assert schema.deps == [eff.Optional("absent")]
   let id = support.insert_ok(handle, None, schema)
   support.settle_stable(handle)
   support.assert_lookup_string(handle, id, "own", "alive")
@@ -104,4 +103,46 @@ pub fn required_provider_change_unloads_and_reloads_dependent_test() -> Nil {
   support.settle_stable(handle)
   support.assert_unknown(handle, provider_id, "shared")
   support.assert_lookup_string(handle, replaced.value, "shared", "v2")
+}
+
+pub fn effect_builder_requires_and_optional_append_test() -> Nil {
+  let built =
+    eff.schema("appended", fn() -> eff.Effect { support.done() })
+    |> eff.requires(["first"])
+    |> eff.requires(["second"])
+    |> eff.optional(["opt-a"])
+    |> eff.optional(["opt-b"])
+    |> eff.build()
+  assert built.deps
+    == [
+      eff.Required("first"),
+      eff.Required("second"),
+      eff.Optional("opt-a"),
+      eff.Optional("opt-b"),
+    ]
+  assert eff.required_keys(built.deps) == ["first", "second"]
+  assert eff.optional_keys(built.deps) == ["opt-a", "opt-b"]
+}
+
+pub fn component_schema_builder_requires_and_optional_append_test() -> Nil {
+  let assert Ok(first) = key_schema(default_namespace(), "first", [])
+  let assert Ok(second) = key_schema(default_namespace(), "second", [])
+  let assert Ok(opt_a) = key_schema(default_namespace(), "opt-a", [])
+  let assert Ok(opt_b) = key_schema(default_namespace(), "opt-b", [])
+  let built =
+    cs.new("appended")
+    |> cs.requires([first])
+    |> cs.requires([second])
+    |> cs.optional([opt_a])
+    |> cs.optional([opt_b])
+    |> cs.build()
+  assert built.deps
+    == [
+      eff.Required("first"),
+      eff.Required("second"),
+      eff.Optional("opt-a"),
+      eff.Optional("opt-b"),
+    ]
+  assert eff.required_keys(built.deps) == ["first", "second"]
+  assert eff.optional_keys(built.deps) == ["opt-a", "opt-b"]
 }

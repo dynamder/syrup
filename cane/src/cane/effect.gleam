@@ -6,6 +6,7 @@ import cane/runtime/process
 import cane/symbol_table.{type OperationArg, type OperationHandler, type Value}
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
+import gleam/list
 import gleam/option.{type Option}
 
 pub type Custom =
@@ -38,12 +39,16 @@ pub type EffectOp {
   Abort
 }
 
+pub type Dependency {
+  Required(key: Key)
+  Optional(key: Key)
+}
+
 pub type ComponentSchema {
   ComponentSchema(
     namespace: Namespace,
     name: String,
-    deps: List(Key),
-    optional_deps: List(Key),
+    deps: List(Dependency),
     provides: List(Key),
     effect: fn() -> Effect,
     operations: Dict(Key, Dict(String, OperationHandler)),
@@ -61,7 +66,6 @@ pub fn schema(name: String, effect: fn() -> Effect) -> SchemaBuilder {
     namespace: default_namespace(),
     name: name,
     deps: [],
-    optional_deps: [],
     provides: [],
     effect: effect,
     operations: dict.new(),
@@ -76,15 +80,21 @@ pub fn in_namespace(
   SchemaBuilder(ComponentSchema(..schema, namespace: namespace))
 }
 
-pub fn requires(builder: SchemaBuilder, deps: List(Key)) -> SchemaBuilder {
+pub fn requires(builder: SchemaBuilder, keys: List(Key)) -> SchemaBuilder {
   let SchemaBuilder(schema) = builder
-  SchemaBuilder(ComponentSchema(..schema, deps: deps))
+  let added = list.map(keys, fn(key: Key) { Required(key) })
+  SchemaBuilder(
+    ComponentSchema(..schema, deps: list.append(schema.deps, added)),
+  )
 }
 
-/// Declares dependencies that may be absent without blocking startup.
+/// Appends dependency keys that may be absent without blocking startup.
 pub fn optional(builder: SchemaBuilder, keys: List(Key)) -> SchemaBuilder {
   let SchemaBuilder(schema) = builder
-  SchemaBuilder(ComponentSchema(..schema, optional_deps: keys))
+  let added = list.map(keys, fn(key: Key) { Optional(key) })
+  SchemaBuilder(
+    ComponentSchema(..schema, deps: list.append(schema.deps, added)),
+  )
 }
 
 pub fn provides(builder: SchemaBuilder, keys: List(Key)) -> SchemaBuilder {
@@ -115,6 +125,24 @@ pub fn operation(
 pub fn build(builder: SchemaBuilder) -> ComponentSchema {
   let SchemaBuilder(schema) = builder
   schema
+}
+
+pub fn required_keys(deps: List(Dependency)) -> List(Key) {
+  list.filter_map(deps, fn(dep: Dependency) -> Result(Key, Nil) {
+    case dep {
+      Required(key) -> Ok(key)
+      Optional(_) -> Error(Nil)
+    }
+  })
+}
+
+pub fn optional_keys(deps: List(Dependency)) -> List(Key) {
+  list.filter_map(deps, fn(dep: Dependency) -> Result(Key, Nil) {
+    case dep {
+      Required(_) -> Error(Nil)
+      Optional(key) -> Ok(key)
+    }
+  })
 }
 
 pub fn advance(

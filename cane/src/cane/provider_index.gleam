@@ -150,6 +150,15 @@ pub fn resolve_optional(
   )
 }
 
+pub fn restricted_to(
+  providers: DependencyProviders(provider),
+  keys: List(key.Key),
+) -> DependencyProviders(provider) {
+  dict.filter(providers, fn(key: key.Key, _provider: provider) -> Bool {
+    list.contains(keys, key)
+  })
+}
+
 pub fn is_published(
   index: ProviderIndex(provider),
   namespace: key.Namespace,

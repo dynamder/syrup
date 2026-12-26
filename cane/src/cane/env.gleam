@@ -4,7 +4,7 @@ import cane/component
 import cane/component_id.{
   type ComponentId, type Generator, allocate, compare, new_generator,
 }
-import cane/effect.{type ComponentSchema}
+import cane/effect.{type ComponentSchema, optional_keys, required_keys}
 import cane/key.{type Key, type Namespace}
 import cane/protocol.{
   type EnvError, type EnvState, InstantiateFailed, Stable, UnknownComponent,
@@ -12,7 +12,8 @@ import cane/protocol.{
 }
 import cane/provider_index.{
   type DependencyProviders, type ProviderIndex, claim, is_published,
-  new_providers, publish, resolve, resolve_optional, withdraw_provider,
+  new_providers, publish, resolve, resolve_optional, restricted_to,
+  withdraw_provider,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -247,7 +248,7 @@ pub fn enter_unloading(env: Env, id: ComponentId, block_retry: Bool) -> Env {
             resolve_required_dependency_providers(
               env,
               e.schema.namespace,
-              e.schema.deps,
+              required_keys(e.schema.deps),
             )
           {
             Ok(dependency_providers) -> Some(dependency_providers)
@@ -300,8 +301,8 @@ pub fn current_dependency_providers(
       resolve_dependency_providers(
         env,
         e.schema.namespace,
-        e.schema.deps,
-        e.schema.optional_deps,
+        required_keys(e.schema.deps),
+        optional_keys(e.schema.deps),
       )
   }
 }
@@ -403,8 +404,8 @@ fn decide(env: Env, id: ComponentId, e: Entry) -> #(Env, Option(Action)) {
         resolve_dependency_providers(
           env,
           e.schema.namespace,
-          e.schema.deps,
-          e.schema.optional_deps,
+          required_keys(e.schema.deps),
+          optional_keys(e.schema.deps),
         )
       {
         Error(_) -> #(env, None)
@@ -433,8 +434,8 @@ fn start_inactive(
 ) -> #(Env, Option(Action)) {
   let blocked = case e.blocked_dependency_providers {
     Some(blocked_providers) ->
-      required_view(blocked_providers, e.schema.deps)
-      == required_view(dependency_providers, e.schema.deps)
+      restricted_to(blocked_providers, required_keys(e.schema.deps))
+      == restricted_to(dependency_providers, required_keys(e.schema.deps))
     None -> False
   }
   case blocked {
@@ -467,13 +468,16 @@ fn live(env: Env, id: ComponentId, e: Entry) -> #(Env, Option(Action)) {
       resolve_required_dependency_providers(
         env,
         e.schema.namespace,
-        e.schema.deps,
+        required_keys(e.schema.deps),
       )
     {
       Error(_) -> True
       Ok(required_providers) ->
         required_providers
-        != required_view(e.committed_dependency_providers, e.schema.deps)
+        != restricted_to(
+          e.committed_dependency_providers,
+          required_keys(e.schema.deps),
+        )
     }
   case dead {
     False -> #(env, None)
@@ -570,15 +574,6 @@ fn is_active_provider(env: Env, provider: ComponentId) -> Bool {
   }
 }
 
-fn required_view(
-  providers: DependencyProviders(ComponentId),
-  deps: List(Key),
-) -> DependencyProviders(ComponentId) {
-  dict.filter(providers, fn(key: Key, _provider: ComponentId) -> Bool {
-    list.contains(deps, key)
-  })
-}
-
 fn has_dependents(
   env: Env,
   id: ComponentId,
@@ -592,7 +587,7 @@ fn has_dependents(
     other_id != id
     && other.life != LifecycleInactive
     && other.schema.namespace == namespace
-    && shares(other.schema.deps, provides)
+    && shares(required_keys(other.schema.deps), provides)
   })
 }
 

@@ -52,7 +52,8 @@ pub fn build_delegates_to_effect_builder_test() -> Nil {
 
   assert via_component_schema.namespace == namespace
   assert via_component_schema.name == "widget"
-  assert via_component_schema.deps == ["dep-a", "dep-b"]
+  assert via_component_schema.deps
+    == [eff.Required("dep-a"), eff.Required("dep-b")]
   assert via_component_schema.provides == ["out-a"]
   assert via_component_schema.namespace == via_effect.namespace
   assert via_component_schema.name == via_effect.name
@@ -93,7 +94,7 @@ pub fn key_schema_names_projected_into_schema_test() -> Nil {
 
   assert built.namespace == default_namespace()
   assert built.name == "projector"
-  assert built.deps == ["metrics"]
+  assert built.deps == [eff.Required("metrics")]
   assert built.provides == ["report"]
   assert dict.keys(built.operations) == ["report"]
   let assert Ok(ops) = dict.get(built.operations, "report")

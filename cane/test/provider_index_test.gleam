@@ -53,3 +53,11 @@ pub fn provider_index_namespace_isolation_test() -> Nil {
   let assert Ok(_) = provider_index.claim(withdrawn, "p2", ns_a, ["k"])
   assert provider_index.claim(withdrawn, "p3", ns_b, ["k"]) == Error("k")
 }
+
+pub fn restricted_to_keeps_only_listed_keys_test() -> Nil {
+  let providers = dict.from_list([#("a", "p1"), #("b", "p2"), #("c", "p1")])
+  assert provider_index.restricted_to(providers, ["a", "c"])
+    == dict.from_list([#("a", "p1"), #("c", "p1")])
+  assert provider_index.restricted_to(providers, []) == dict.new()
+  assert provider_index.restricted_to(dict.new(), ["a"]) == dict.new()
+}
