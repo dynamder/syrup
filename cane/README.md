@@ -150,15 +150,16 @@ The kernel does not interpret key semantics. An `OperationHandler` (defined in `
 
 ## Example
 
-`cane_example/` is a separate consumer package that depends on `cane = { path = "../cane" }`. It runs a small multi-tenant checkout pipeline: two tenants with their own namespaces, a warehouse and a pricing provider per tenant, and a checkout component that charges payment through a custom effect with a refund compensation, reserves stock through a required dependency, quotes a price through an optional dependency with a fallback, instantiates a shipment child, and publishes a receipt.
+`cane_example/` is a separate consumer package that depends on `cane = { path = "../cane" }`. It bootstraps a small multi-tenant log service. Per tenant it loads a layered configuration (built-in defaults, then system, user, and project files that override earlier layers and record which layer won), creates the log directory and log file, and publishes the contracts other components call. Component bodies only initialize and register cleanup; steady-state behaviour runs through the peer event loop (`on_event` plus `peer.call`) and operation handlers.
 
 Run it from that directory:
 
 ```sh
 gleam run
+gleam test
 ```
 
-The run is deterministic and exits with status `0` after printing `=== multi-tenant checkout pipeline complete ===`. Its stages exercise typed key contracts, provider plus dependent `Call`, dynamic `Instantiate`, namespace isolation, `core.replace` with dependent reload and compensation, a missing optional dependency that still starts, a late optional provider whose `DependencyAdded` event drives a `Peer` call, provider removal without reload, and an optional dependency call failure that feeds `eff.Unavailable` while the component stays alive. `cane_example/README.md` has the module map and the output legend.
+The run is deterministic, exits with status `0`, and prints the final workspace tree after `=== multi-tenant log service bootstrap complete ===`. Its stages exercise typed key contracts, provider plus dependent `Call`, dynamic `Instantiate`, namespace isolation, `core.replace` with dependent reload, optional dependencies that appear, disappear, and fail, initialization failure that unwinds acquired filesystem resources in reverse commit order, and configuration override provenance. `cane_example/README.md` has the module map, the configuration layers, and the output legend.
 
 ## Development
 
@@ -186,7 +187,7 @@ Project layout, in the spirit of the Gleam stdlib (one important type plus its o
 - `cane/env`: environment — component registry, lifecycle, scheduling, runtime-owned `ComponentId` allocation, and `ProviderIndex`.
 - `cane/component`: component actor — lifecycle phase, effect iterator, local `SymbolTable`, undo stack, committed dependency providers, and active dependency event delivery.
 - `cane/core`: core orchestrator actor; `cane/protocol`: actor messages and cross-layer results/errors; `cane/supervisor`: fixed runtime supervision.
-- `cane_example/`: independent consumer package with the human-runnable multi-tenant checkout example; its own README holds the module map.
+- `cane_example/`: independent consumer package with the human-runnable multi-tenant log service example; its own README holds the module map.
 - `cane`: package entry — `start` and `start_supervised` delegate to `core.start` and `supervisor.start`.
 - `src/cane/runtime/`: OTP actor boundary, opaque `process` facade, and thin Erlang FFI-only facilities. Domain modules and tests import `cane/runtime/process`; `cane/runtime/ffi` stays internal to `src/cane/runtime/`.
 - `test/`: lifecycle, effect, call, tree, key, symbol-table environment, provider-index, namespace, typed key helpers, and replacement tests.

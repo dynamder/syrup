@@ -385,4 +385,4 @@ BEAM 没有私有/公开 API 的强制隔离：任何可编译到 BEAM 的程序
 - `runtime/`：OTP actor 边界、opaque `process` 门面与 Erlang FFI（`runtime/ffi.gleam` 仅由 `runtime/process.gleam` 引用）。
 - `cane.gleam`：包入口，`start` / `start_supervised` 委托给 `core.start` 与 `supervisor.start`。
 
-运行示例位于独立消费者包 `cane_example/`（依赖 `cane = { path = "../cane" }`）：在该目录执行 `gleam run`。示例是一个多租户下单流水线——两个租户命名空间各有库存与定价 provider，下单组件经自定义 effect 扣款并注册退款补偿、经必填依赖占库存、经可选依赖取报价并在不可用时兜底、实例化发货子组件、发布小票——确定性输出覆盖类型化契约、provider+call、动态子组件、命名空间隔离、`core.replace` 触发依赖者重载与补偿、可选依赖缺失仍启动、`DependencyAdded` 事件与事件 handler 内 `Peer` 调用、依赖消失不重载、可选依赖失败回 `Unavailable` 且组件存活。模块地图与输出行说明见 `cane_example/README.md`。
+运行示例位于独立消费者包 `cane_example/`（依赖 `cane = { path = "../cane" }` 与 `simplifile`）：在该目录执行 `gleam run`。示例引导一个多租户日志服务：每个租户加载分层配置（内置默认、系统级、用户级、项目级，后层覆盖前层并记录每个键的来源层），创建日志目录与日志文件并发布契约。**组件 body 只负责初始化与注册清理**（每个已提交 op 压一条撤销项，卸载时按提交逆序排空）；**运行期行为走 peer 事件循环**——`on_event` 收到 `DependencyAdded` / `DependencyRemoved` 后用 `peer.call` 调用依赖的 operation，自身也提供 operation 供其他组件调用。确定性输出覆盖类型化契约、provider+call、动态子组件、命名空间隔离、`core.replace` 触发必填依赖者卸载重载、可选依赖出现/消失/调用失败降级、初始化失败时按提交逆序撤销已获取的文件系统资源。模块地图、配置层级与输出行说明见 `cane_example/README.md`。
