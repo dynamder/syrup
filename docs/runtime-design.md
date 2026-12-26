@@ -112,18 +112,21 @@ struct Binding {
     operations: HashMap<String, OperationHandler>,
 }
 
+enum Dependency { Required(Key), Optional(Key) }
+
 struct ComponentSchema {
     namespace: Namespace,
     name: String,
-    deps: Vec<Key>,
+    deps: Vec<Dependency>,
     provides: Vec<Key>,
     effect: fn() -> Effect,
     operations: Dict<Key, Dict<String, OperationHandler>>,
+    on_event: Option<fn(Event) -> Nil>,
 }
 ```
 
-- `ComponentId` 为 opaque 类型，只能由运行时拥有的 opaque `Generator` 分配（`Env` 内部持有，`core` 通过 `env.allocate_id` + `env.insert_component` 使用）；不提供任何 `Int` <-> `ComponentId` 构造或转换。相等性用 `==`，需要确定性排序时用 `component_id.compare`；`component_id.format` 仅用于显示或日志，不能反解析回 id。测试中的独立 actor 通过 `component_id.new_generator()` + `component_id.allocate` 走同一分配能力，不注入任意 id。
-- `ComponentSchema` 由 `SchemaBuilder` 构建：`eff.schema(name, effect)` 默认 `default_namespace()`、空 deps/provides/operations，再依次 pipe `eff.in_namespace`、`eff.required`、`eff.provides`、`eff.operation`，最后 `eff.build`；`effect` 为 `fn() -> Effect`，`operations` 为 `Dict(Key, Dict(String, OperationHandler))`。用户侧声明层 `cane/component/schema` 纯委托它。
+- `ComponentId` 为 opaque 类型，只能由运行时拥有的 opaque `Generator` 分配（`Env` 内部持有，`core` 通过 `env.allocate_id` + `env.insert_component` 使用）；不提供任何 `Int` <-> `ComponentId` 构造或转换。相等性用 `==`，需要确定性排序时用 `id.compare`；`id.format` 仅用于显示或日志，不能反解析回 id。测试中的独立 actor 通过 `id.new_generator()` + `id.allocate` 走同一分配能力，不注入任意 id。
+- `ComponentSchema` 由 `SchemaBuilder` 构建：`eff.schema(name, effect)` 默认 `default_namespace()`、空 deps/provides/operations、无 `on_event`，再依次 pipe `eff.in_namespace`、`eff.required`、`eff.optional`、`eff.provides`、`eff.operation`、`eff.on_event`，最后 `eff.build`；`deps` 为 `List(Dependency)`，`effect` 为 `fn() -> Effect`，`operations` 为 `Dict(Key, Dict(String, OperationHandler))`，`on_event` 为 `Option(fn(peer.Event) -> Nil)`。用户侧声明层 `cane/component/schema` 纯委托它。
 - Environment 拥有所有 Component，只保留 registry、生命周期、调度、运行时拥有的 id 分配器与 `providers: ProviderIndex<ComponentId>`；不存储 binding 值或操作函数。
 - Component 拥有自己的本地 `SymbolTable`（`table`）、`state`、`undo`、`committed_dependency_providers`。
 - key 的当前值与操作函数只存在 provider Component 的本地 `SymbolTable` 中。
@@ -224,6 +227,8 @@ retired + Inactive -----> 从 Environment.components 删除
 - `Unloading` 已从 `ProviderIndex` 撤销发布与 claim，保留本地 `SymbolTable` 和 `undo`，等待依赖者退出后逆序回滚。
 - `retired` 只是标记；只有 `retired && Inactive` 才从 registry 删除。
 - 加载中当前 dependency providers 映射与 `committed_dependency_providers` 不一致时中止当前迭代并进入 `Unloading`。
+- 必填依赖缺失不启动；可选依赖缺失不阻塞启动与核心功能。Active 期可选依赖的 provider 出现、消失或替换由 core 向组件 actor 投递依赖句柄更新，不触发卸载；必填依赖 provider 变化仍卸载并重载。
+- Active 期组件在自身消息循环中同步调用 `on_event` handler；handler 拿到的 `Peer` 只包调用闭包，不暴露裸 `ActorRef`。
 
 ### 2.3 第三层：Component 内部的 Effect 状态机
 
@@ -249,6 +254,7 @@ pub type EffectFeedback {
   Value(value: Value)
   Component(component: ComponentId)
   Custom(value: Dynamic)
+  Unavailable(reason: String)
 }
 
 pub type Undo {
@@ -348,6 +354,8 @@ Custom 闭包：交给 OTP Task/worker 进程独立执行，完成后以 Custom 
 
 BEAM 函数是一等值，可放消息/结构；但跨节点需模块已加载，代码 purge 后旧 fun 可能 `badfun`，闭包可能捕获大堆数据。消息协议优先使用 enum/record，undo 优先数据化命令，只有小型 Custom 闭包才传函数。
 
+BEAM 没有私有/公开 API 的强制隔离：任何可编译到 BEAM 的程序都可以直接调用任意函数，或向组件 mailbox 投递任意消息。因此 `symbol_table` 中 schema 声明的 operation 就是组件的公开 API 契约，`provides` / `operations` 声明是唯一被支持的交互面；`Peer` 是受支持的类型化调用入口，不是安全边界（`peer.new` 同样公开）。未在 schema 中声明的调用路径属于未定义行为，不做防护。
+
 ## 4. 失败与崩溃语义
 
 - `EffectOp::Abort`：加载期主动失败，走 Unloading，回滚已积累 undo。
@@ -367,11 +375,14 @@ BEAM 函数是一等值，可放消息/结构；但跨节点需模块已加载�
 - `component/symbol_table.gleam`：组件本地动态语言式环境 — `Value`（`Dynamic`）、`OperationHandler`、`Binding(value, operations)`、opaque `SymbolTable` 及环境操作 `empty/bind/unbind/get/value/has_key/keys/rebind_value/call`。
 - `provider_index.gleam`：分布式路由与 claims 索引 — opaque `ProviderIndex(provider)`、依赖 provider 映射别名 `DependencyProviders(provider)`、`new_providers/claim/publish/withdraw_provider/resolve/is_published`。
 - `component/id.gleam`：不透明组件身份与运行时拥有的 id 分配 — opaque `ComponentId`、opaque `Generator`、`new_generator/allocate/compare/format`；只能通过生成器分配，无 `Int` 互转，`format` 仅用于显示，`compare` 用于确定性排序。
-- `effect.gleam`：effect 协议与 schema 构建 — `Effect/EffectOp（Provide/Call/Instantiate/RunCustom/Done/Abort）/EffectFeedback/Undo`、`ComponentSchema`、`SchemaBuilder`、`advance/provide/decode_outcome/register_undo`。
+- `effect.gleam`：effect 协议与 schema 构建 — `Effect/EffectOp（Provide/Call/Instantiate/RunCustom/Done/Abort）/EffectFeedback（含 Unavailable）/Undo`、`Dependency（Required/Optional）`、`ComponentSchema`（含 `deps`、`on_event`）、`SchemaBuilder`、`advance/provide/decode_outcome/register_undo`。
+- `component/peer.gleam`：窄调用能力（叶子模块，只依赖 `key` 与 `symbol_table`）— opaque `Peer`（`new`/`call`）与 `Event`（`DependencyAdded`/`DependencyRemoved`）。
 - `component/yield.gleam`：组件 body 协程形状 — opaque `Handle`、`run`、`yield`；body 跑在 worker 进程里，每次 `yield` 交给内核一个 op，正常返回等价于 `eff.Done`。
-- `component/schema.gleam`：用户侧 schema 声明层 — `new/in_namespace/required/provides/operation/start/build` 与 `read/write` handler；纯委托 `effect.gleam` 的 `SchemaBuilder`。
+- `component/schema.gleam`：用户侧 schema 声明层 — `new/in_namespace/required/optional/on_event/provides/operation/start/build` 与 `read/write` handler；纯委托 `effect.gleam` 的 `SchemaBuilder`。
 - `env.gleam`：Environment — `EnvState`、组件 registry、生命周期与调度、运行时拥有的 id 分配、`ProviderIndex`。
-- `component.gleam`：组件 actor — 生命周期阶段、effect 迭代、本地 `SymbolTable`、undo 栈、committed dependency providers。
-- `core.gleam`：core orchestrator actor；`protocol.gleam`：actor 消息协议与跨层错误/结果；`supervisor.gleam`：固定运行时监督；`demo.gleam`：可运行演示。
+- `component.gleam`：组件 actor — 生命周期阶段、effect 迭代、本地 `SymbolTable`、undo 栈、committed dependency providers、Active 期依赖句柄事件投递。
+- `core.gleam`：core orchestrator actor；`protocol.gleam`：actor 消息协议与跨层错误/结果；`supervisor.gleam`：固定运行时监督。
 - `runtime/`：OTP actor 边界、opaque `process` 门面与 Erlang FFI（`runtime/ffi.gleam` 仅由 `runtime/process.gleam` 引用）。
 - `cane.gleam`：包入口，`start` / `start_supervised` 委托给 `core.start` 与 `supervisor.start`。
+
+运行示例位于独立消费者包 `cane_example/`（依赖 `cane = { path = "../cane" }`）：在该目录执行 `gleam run`，确定性输出覆盖原有五项行为与可选依赖相关四项行为（缺失仍启动、`DependencyAdded` 事件、事件 handler 内 `Peer` 调用、可选依赖失败回 `Unavailable` 且组件存活）。

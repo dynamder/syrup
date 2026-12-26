@@ -19,10 +19,10 @@ Cane is a Gleam component runtime built on a layered lifecycle state machine and
 - `cane/key` defines `Key`, opaque `Namespace`, `ScopedKey`, `KeySchema`, and their validation/scoping helpers.
 - `cane/component/symbol_table` defines `Value` (`Dynamic`), the `OperationArg` and `OperationOutcome` aliases that keep the handler's dynamics distinct, `OperationHandler`, `Binding(value, operations)`, and the opaque local `SymbolTable` environment with `empty`, `bind`, `unbind`, `get`, `value`, `has_key`, `keys`, `rebind_value`, and `call`.
 - `cane/provider_index` defines the generic `ProviderIndex(provider)` for provider claims, publications, resolution, and withdrawal, plus the `DependencyProviders(provider)` mapping alias (`Dict(Key, provider)` from declared dependency keys to provider component ids).
-- `eff.schema(name, effect)` starts a `SchemaBuilder`; pipe through `in_namespace`, `required`, `provides`, and `operation`, then finish with `build`.
-- `eff.EffectOp` is the flattened effect result with `Provide`, `Call`, `Instantiate`, `RunCustom`, `Done`, and `Abort`. `eff.EffectFeedback` carries `Nothing`, `Value`, `Component`, and `Custom`; `eff.Undo` records `RemoveOwnBinding`, `RestoreProviderValue`, `RetireChild`, and `CustomUndo` on a LIFO stack.
+- `eff.schema(name, effect)` starts a `SchemaBuilder`; pipe through `in_namespace`, `required`, `optional`, `provides`, `on_event`, and `operation`, then finish with `build`.
+- `eff.EffectOp` is the flattened effect result with `Provide`, `Call`, `Instantiate`, `RunCustom`, `Done`, and `Abort`. `eff.EffectFeedback` carries `Nothing`, `Value`, `Component`, `Custom`, and `Unavailable(reason)`; `eff.Undo` records `RemoveOwnBinding`, `RestoreProviderValue`, `RetireChild`, and `CustomUndo` on a LIFO stack.
 - `eff.provide` and `eff.decode_outcome` are the typed key helpers.
-- `cane/component/id` defines opaque `ComponentId` and opaque `Generator`. Ids are allocated only by the runtime through `env.allocate_id` / `env.insert_component` (used by `core.insert` and `ComponentRequestedChildInstantiation`); standalone actors and tests use an isolated `component_id.new_generator()` plus `component_id.allocate`. There is no `Int` <-> `ComponentId` conversion. Compare ids with `==`, sort with `component_id.compare`, and use `component_id.format` for display only (never parse it back).
+- `cane/component/id` defines opaque `ComponentId` and opaque `Generator`. Ids are allocated only by the runtime through `env.allocate_id` / `env.insert_component` (used by `core.insert` and `ComponentRequestedChildInstantiation`); standalone actors and tests use an isolated `id.new_generator()` plus `id.allocate`. There is no `Int` <-> `ComponentId` conversion. Compare ids with `==`, sort with `id.compare`, and use `id.format` for display only (never parse it back).
 
 ## Writing components
 
@@ -35,9 +35,9 @@ Cane is a Gleam component runtime built on a layered lifecycle state machine and
 - Returning normally from the body is an implicit `eff.Done`. After a terminal `eff.Done` or `eff.Abort` op, `yield` never returns because the worker stops itself.
 - `yield` has no undo parameter. Put author compensation for a custom op inside its `eff.RunCustom` closure using `eff.register_undo(fn() -> Nil)`; the closure sees the effect result and runs only if that custom op was committed. Calling `eff.register_undo` directly in the body is ineffective, because the undo stack is collected only from the `RunCustom` worker.
 - `Provide`, `Call`, and `Instantiate` are inverted automatically by the kernel; authors only register compensation for their own `RunCustom` effects.
-- Timeouts are fixed constants: a step must arrive within `step_timeout_ms` (3000 ms), kernel feedback within `feedback_timeout_ms` (30000 ms), and worker startup within `handshake_timeout_ms` (5000 ms). In steady state each component keeps one process resident, its actor; during `Loading` it runs at most two more, the body worker and that worker's `spawn_custom` coordinator, and once the body returns or terminates the worker is killed and both exit.
+- Timeouts are fixed constants: a step must arrive within `step_timeout_ms` (3000 ms), kernel feedback within `feedback_timeout_ms` (30000 ms), and worker startup within `handshake_timeout_ms` (5000 ms). In steady state each component keeps one process resident, its actor; during `Loading` it runs up to four more, the body worker and that worker's `spawn_custom` coordinator plus the coordinator and worker of the `RunCustom` step currently in flight. Every `spawn_custom` pair exits as soon as its task reports, and once the body returns or terminates the body worker is killed and its coordinator exits.
 - The undo stack lives in the component actor; if that actor itself crashes, the undo stack is lost. A body worker blocked inside `yield` waiting for kernel feedback exits when its feedback timeout elapses, but a worker busy in author code or stuck there is not linked to the component actor and nothing reclaims it, so it can outlive the crashed component indefinitely. This is a known limitation.
-- `component_schema.read(respond)` keeps the binding value and returns `respond`'s outcome; `component_schema.write(update)` replaces the binding value.
+- `cs.read(respond)` keeps the binding value and returns `respond`'s outcome; `cs.write(update)` replaces the binding value.
 
 ### Minimal example
 
@@ -81,6 +81,16 @@ pub fn main() -> Nil {
 }
 ```
 
+## Optional dependencies, events, and `Peer`
+
+- `cs.required(builder, schemas)` and `cs.optional(builder, schemas)` (and the underlying `eff.required` / `eff.optional`) append dependency keys; repeated calls accumulate instead of replacing earlier declarations.
+- A missing required dependency keeps the component `Inactive`; a missing optional dependency does not block startup or core functionality. Required dependency provider changes still unload and reload the dependent; optional dependency provider changes are hot notifications that do not reload the component.
+- `cs.on_event(builder, handler)` registers `fn(peer.Event) -> Nil`. `peer.Event` is `DependencyAdded(key, peer)` or `DependencyRemoved(key)`. On activation the handler receives `DependencyAdded` for each resolved dependency (required and optional, in key order); a missing optional dependency produces no event. Later provider appearance, disappearance, or replacement emits the matching added/removed events without unloading the component.
+- The event handler runs synchronously inside the component actor, wrapped in `process.guard`; a panic unloads the component with `CustomFailed` and a readable reason. It cannot `yield` ops, provide new keys, instantiate, or retire components, and must not call back into its own component.
+- `peer.Peer` is the narrow capability handed to the handler: `peer.call(peer, key, op, arg)` invokes a schema-declared operation on the dependency provider directly and returns `Result(OperationOutcome, String)`. `peer.new` is public so the kernel and other BEAM code can build peers.
+- Optional dependency calls are recoverable: when the provider is missing, unresponsive, or the handler returns `Error(reason)`, the body receives `eff.Unavailable(reason)` and keeps advancing; required dependency call failures still unload the component with `CallProviderMissing` or `CallFailed`.
+- BEAM has no enforced private/public API isolation: any BEAM-language code can call functions directly or send arbitrary messages to a component mailbox. The operations declared in the schema are the component's public API contract, and `Peer` is a supported typed entry point, not a security boundary. Undeclared call paths are undefined behavior and are not defended against.
+
 ## Symbol table environment
 
 Each component actor owns a local `SymbolTable`. It is a dynamic-language-style environment mapping symbol identifiers to bindings:
@@ -111,10 +121,11 @@ Every `ComponentSchema` carries an opaque `Namespace`. Registry providers, claim
 `eff.schema(name, effect)` returns an opaque `SchemaBuilder` with default namespace, no deps, no provides, and no operations:
 
 - `eff.in_namespace(builder, namespace)` sets the schema namespace.
-- `eff.required(builder, keys)` appends required dependency keys.
+- `eff.required(builder, keys)` and `eff.optional(builder, keys)` append `Required` / `Optional` dependency entries to `ComponentSchema.deps`.
 - `eff.provides(builder, keys)` declares provided keys.
+- `eff.on_event(builder, handler)` registers the dependency event handler stored in `ComponentSchema.on_event`.
 - `eff.operation(builder, key, op, handler)` registers one handler per `(key, op)`.
-- `eff.build(builder)` produces the immutable `ComponentSchema`; `ComponentSchema.effect` is `fn() -> Effect` and `ComponentSchema.operations` is `Dict(Key, Dict(String, OperationHandler))`. `Provide` binds the value with the operations declared for that key.
+- `eff.build(builder)` produces the immutable `ComponentSchema`; `ComponentSchema.effect` is `fn() -> Effect`, `ComponentSchema.deps` is `List(Dependency)`, `ComponentSchema.on_event` is `Option(fn(peer.Event) -> Nil)`, and `ComponentSchema.operations` is `Dict(Key, Dict(String, OperationHandler))`. `Provide` binds the value with the operations declared for that key.
 
 ## Typed key helpers
 
@@ -122,7 +133,7 @@ Every `ComponentSchema` carries an opaque `Namespace`. Registry providers, claim
 
 - `eff.provide(key_schema, value)` encodes a typed value as `Provide(key, value)`. The op carries only the key and publishes in the component schema's namespace, so align the builder with `eff.in_namespace(builder, key_schema.namespace)` and `eff.provides(builder, [key_schema.name])`.
 - Decoding a stored `Value` simply calls the user's decoder.
-- `eff.decode_outcome(decoder, feedback)` decodes only `EffectFeedback::Value`; `EffectFeedback::Custom`, `EffectFeedback::Component`, and `EffectFeedback::Nothing` are errors, so side-effect results are never mistaken for key values.
+- `eff.decode_outcome(decoder, feedback)` decodes only `EffectFeedback::Value`; `EffectFeedback::Unavailable(reason)` surfaces its reason, while `EffectFeedback::Custom`, `EffectFeedback::Component`, and `EffectFeedback::Nothing` are errors, so side-effect results are never mistaken for key values.
 
 The kernel does not interpret key semantics. An `OperationHandler` (defined in `cane/component/symbol_table`) is `fn(OperationArg, Option(Value)) -> Result(#(Value, OperationOutcome), String)`: it receives the operation argument and the current binding value, and returns the new binding value plus an outcome that is fed back to the caller and never stored as a key value. `OperationArg` and `OperationOutcome` are aliases of `Dynamic` that mark intent, so the argument, the bound value, and the caller's outcome are never interchangeable. `eff.Call(key, op, arg)` selects the handler from the provider's local binding by key then op; missing keys, bindings, or handlers surface explicit call errors.
 
@@ -133,18 +144,19 @@ The kernel does not interpret key semantics. An `OperationHandler` (defined in `
 ## Custom ops and failure semantics
 
 - `Custom = fn() -> Dynamic` runs in a separate OTP worker process; its return value comes back as `EffectFeedback::Custom(Dynamic)` and is never treated as a key value. A closure can call `eff.register_undo(fn() -> Nil)` to append compensations to the component undo stack (LIFO); registered compensations are preserved even if the closure raises.
-- Foreign `Call` ops wait up to 1 second (`call_timeout_ms`). A provider DOWN or timeout becomes an explicit error instead of a hung call. On timeout the caller reports the provider unresponsive, the core terminates it through the OTP monitor/DOWN crash path, the provider's local `SymbolTable` (including any late write) is discarded, and dependents unload.
+- Foreign `Call` ops wait up to 1 second (`call_timeout_ms`). A provider DOWN or timeout becomes an explicit error instead of a hung call. On timeout the caller reports the provider unresponsive, the core terminates it through the OTP monitor/DOWN crash path, the provider's local `SymbolTable` (including any late write) is discarded, required dependents unload, and optional dependents continue with `eff.Unavailable("timeout")`.
+- A missing optional dependency or a failing optional dependency handler feeds `eff.Unavailable(reason)` back to the caller body and the component keeps advancing; the same failures on required or undeclared dependencies unload the caller with `CallProviderMissing` or `CallFailed`.
 - Core queries (`ComponentRequestedCurrentDependencyProviders`, provider-handle lookup) use safe calls; a core failure surfaces `CoreUnavailable` and unloads the caller rather than crashing the component actor.
 
-## Demo
+## Example
 
-Run from the `cane/` directory:
+Run from the `cane_example/` directory, a separate consumer package that depends on `cane = { path = "../cane" }`:
 
 ```sh
-gleam run --module cane/demo
+gleam run
 ```
 
-The demo uses the real OTP runtime and prints deterministic, labeled sections for the typed key helpers, provider plus dependent `Call`, dynamic `Instantiate` child observed through a namespace-scoped dependent observer, namespace isolation, and replacement with dependent reactivation. It exits with status `0` after printing `=== demo complete ===`.
+The example uses the real OTP runtime and prints deterministic, labeled lines for the typed key helpers, provider plus dependent `Call`, dynamic `Instantiate` child observed through a namespace-scoped dependent observer, namespace isolation, replacement with dependent reactivation, a missing optional dependency that still starts, a late optional provider whose `DependencyAdded` event triggers a `Peer` call, optional provider removal without reload, and an optional dependency call failure that feeds `eff.Unavailable` while the component stays alive. It exits with status `0` after printing `=== example complete ===`.
 
 ## Development
 
@@ -165,12 +177,14 @@ Project layout, in the spirit of the Gleam stdlib (one important type plus its o
 - `cane/component/symbol_table`: local dynamic-language-style environment — `Value`, `OperationHandler`, `Binding(value, operations)`, and opaque `SymbolTable` with its environment operations.
 - `cane/provider_index`: distributed routing and claims index — opaque `ProviderIndex(provider)`, `DependencyProviders(provider)`, claims/publication/resolution/withdrawal.
 - `cane/component/id`: opaque component identity — `ComponentId`, opaque `Generator`, `new_generator`, `allocate`, `compare`, `format`; runtime-owned allocation with no integer conversion.
-- `cane/effect`: effect protocol and schema builder — `Effect`, `EffectOp`, `EffectFeedback`, `Undo`, `ComponentSchema`, `SchemaBuilder`, `advance`, `provide`, `decode_outcome`, `register_undo`.
+- `cane/effect`: effect protocol and schema builder — `Effect`, `EffectOp`, `EffectFeedback` (including `Unavailable`), `Undo`, `Dependency` (`Required` / `Optional`), `ComponentSchema`, `SchemaBuilder`, `advance`, `provide`, `decode_outcome`, `register_undo`.
+- `cane/component/peer`: narrow call capability — opaque `Peer` with `new` and `call`, plus `Event` (`DependencyAdded` / `DependencyRemoved`); leaf module importing only `cane/key` and `cane/component/symbol_table`.
 - `cane/component/yield`: coroutine-shaped component body — opaque `Handle`, `yield`, and `run`; the body runs in a worker process and each `yield` hands the kernel one op.
-- `cane/component/schema`: user-side schema declaration layer — `new`, `in_namespace`, `required`, `provides`, `operation`, `start`, `build`, `read`, `write`; delegates to `eff.schema`.
+- `cane/component/schema`: user-side schema declaration layer — `new`, `in_namespace`, `required`, `optional`, `on_event`, `provides`, `operation`, `start`, `build`, `read`, `write`; delegates to `eff.schema`.
 - `cane/env`: environment — component registry, lifecycle, scheduling, runtime-owned `ComponentId` allocation, and `ProviderIndex`.
-- `cane/component`: component actor — lifecycle phase, effect iterator, local `SymbolTable`, undo stack, committed dependency providers.
-- `cane/core`: core orchestrator actor; `cane/protocol`: actor messages and cross-layer results/errors; `cane/supervisor`: fixed runtime supervision; `cane/demo`: human-runnable demo.
+- `cane/component`: component actor — lifecycle phase, effect iterator, local `SymbolTable`, undo stack, committed dependency providers, and active dependency event delivery.
+- `cane/core`: core orchestrator actor; `cane/protocol`: actor messages and cross-layer results/errors; `cane/supervisor`: fixed runtime supervision.
+- `cane_example/`: independent consumer package with the human-runnable example.
 - `cane`: package entry — `start` and `start_supervised` delegate to `core.start` and `supervisor.start`.
 - `src/cane/runtime/`: OTP actor boundary, opaque `process` facade, and thin Erlang FFI-only facilities. Domain modules and tests import `cane/runtime/process`; `cane/runtime/ffi` stays internal to `src/cane/runtime/`.
 - `test/`: lifecycle, effect, call, tree, key, symbol-table environment, provider-index, namespace, typed key helpers, and replacement tests.
@@ -181,8 +195,8 @@ Project layout, in the spirit of the Gleam stdlib (one important type plus its o
 
 - Author Gleam code must not import `gleam/io`, `gleam/erlang`, `gleam/time`, or `gleam/random`, and must not use `os:` FFI.
 - `erlang:` and `@external(erlang, ...)` declarations are allowed only under `src/cane/runtime/`.
-- No author `.gleam` file may contain the substring `atom` (case-insensitive), including comments, demo code, and tests.
-- Terminal output for the demo goes through `process.println` from `src/cane/runtime/`; OTP facilities are wrapped there rather than reimplemented.
+- No author `.gleam` file may contain the substring `atom` (case-insensitive), including comments and tests.
+- Terminal output for cane itself goes through `process.println` from `src/cane/runtime/`; `cane_example` is an external consumer package and prints with `gleam/io`. OTP facilities inside cane are wrapped there rather than reimplemented.
 
 ## Link and crash semantics
 
