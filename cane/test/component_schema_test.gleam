@@ -37,7 +37,7 @@ pub fn build_delegates_to_effect_builder_test() -> Nil {
   let via_component_schema =
     cs.new("widget")
     |> cs.in_namespace(namespace)
-    |> cs.requires([dep_a, dep_b])
+    |> cs.required([dep_a, dep_b])
     |> cs.provides([out])
     |> cs.operation(out, "read", handler)
     |> cs.start(body)
@@ -45,7 +45,7 @@ pub fn build_delegates_to_effect_builder_test() -> Nil {
   let via_effect =
     eff.schema("widget", fn() { yield.run(body) })
     |> eff.in_namespace(namespace)
-    |> eff.requires([dep_a.name, dep_b.name])
+    |> eff.required([dep_a.name, dep_b.name])
     |> eff.provides([out.name])
     |> eff.operation(out.name, "read", handler)
     |> eff.build()
@@ -81,7 +81,7 @@ pub fn key_schema_names_projected_into_schema_test() -> Nil {
   let sink = schema("report", ["emit"])
   let built =
     cs.new("projector")
-    |> cs.requires([source])
+    |> cs.required([source])
     |> cs.provides([sink])
     |> cs.operation(
       sink,
@@ -120,7 +120,7 @@ pub fn read_provider_observer_on_kernel_test() -> Nil {
     |> cs.build()
   let observer =
     cs.new("observer")
-    |> cs.requires([counter])
+    |> cs.required([counter])
     |> cs.provides([ready])
     |> cs.start(fn(handle: yield.Handle) -> Nil {
       let feedback =
@@ -192,7 +192,7 @@ pub fn write_updates_and_read_keeps_value_on_kernel_test() -> Nil {
     |> cs.build()
   let consumer =
     cs.new("reader")
-    |> cs.requires([counter])
+    |> cs.required([counter])
     |> cs.provides([result])
     |> cs.start(fn(handle: yield.Handle) -> Nil {
       let bump_feedback =
@@ -300,7 +300,7 @@ pub fn loop_and_branch_in_start_run_on_kernel_test() -> Nil {
   let provider = support.counter_schema(counter)
   let consumer =
     cs.new("counter-consumer")
-    |> cs.requires([counter])
+    |> cs.required([counter])
     |> cs.provides([ready])
     |> cs.start(fn(handle: yield.Handle) -> Nil {
       case bump_until_three(handle, counter.name, 0) {

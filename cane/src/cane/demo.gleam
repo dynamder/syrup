@@ -67,7 +67,7 @@ fn read_provider(
 fn observer(service: KeySchema, observed: KeySchema) -> eff.ComponentSchema {
   cs.new("observer")
   |> cs.in_namespace(observed.namespace)
-  |> cs.requires([service])
+  |> cs.required([service])
   |> cs.provides([observed])
   |> cs.start(fn(handle: Handle) -> Nil {
     let feedback =
@@ -192,7 +192,7 @@ pub fn main() -> Nil {
       runtime,
       cs.new("dep-a")
         |> cs.in_namespace(tenant_a)
-        |> cs.requires([contract_a])
+        |> cs.required([contract_a])
         |> cs.build(),
     )
   let dep_b =
@@ -200,7 +200,7 @@ pub fn main() -> Nil {
       runtime,
       cs.new("dep-b")
         |> cs.in_namespace(tenant_b)
-        |> cs.requires([contract_b])
+        |> cs.required([contract_b])
         |> cs.build(),
     )
   let seen_a = lookup_value(decode_string, runtime, dep_a, "db")

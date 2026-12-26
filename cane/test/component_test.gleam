@@ -288,7 +288,7 @@ pub fn loading_boundary_stops_on_dependency_provider_change_test() -> Nil {
     })
   let schema =
     eff.schema("pipeline", fn() -> eff.Effect { first })
-    |> eff.requires(["db"])
+    |> eff.required(["db"])
     |> eff.provides(["a", "b"])
     |> eff.build()
   let handle = support.start_component(id3, schema, core)

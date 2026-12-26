@@ -123,7 +123,7 @@ struct ComponentSchema {
 ```
 
 - `ComponentId` 为 opaque 类型，只能由运行时拥有的 opaque `Generator` 分配（`Env` 内部持有，`core` 通过 `env.allocate_id` + `env.insert_component` 使用）；不提供任何 `Int` <-> `ComponentId` 构造或转换。相等性用 `==`，需要确定性排序时用 `component_id.compare`；`component_id.format` 仅用于显示或日志，不能反解析回 id。测试中的独立 actor 通过 `component_id.new_generator()` + `component_id.allocate` 走同一分配能力，不注入任意 id。
-- `ComponentSchema` 由 `SchemaBuilder` 构建：`eff.schema(name, effect)` 默认 `default_namespace()`、空 deps/provides/operations，再依次 pipe `eff.in_namespace`、`eff.requires`、`eff.provides`、`eff.operation`，最后 `eff.build`；`effect` 为 `fn() -> Effect`，`operations` 为 `Dict(Key, Dict(String, OperationHandler))`。用户侧声明层 `cane/component_schema` 纯委托它。
+- `ComponentSchema` 由 `SchemaBuilder` 构建：`eff.schema(name, effect)` 默认 `default_namespace()`、空 deps/provides/operations，再依次 pipe `eff.in_namespace`、`eff.required`、`eff.provides`、`eff.operation`，最后 `eff.build`；`effect` 为 `fn() -> Effect`，`operations` 为 `Dict(Key, Dict(String, OperationHandler))`。用户侧声明层 `cane/component_schema` 纯委托它。
 - Environment 拥有所有 Component，只保留 registry、生命周期、调度、运行时拥有的 id 分配器与 `providers: ProviderIndex<ComponentId>`；不存储 binding 值或操作函数。
 - Component 拥有自己的本地 `SymbolTable`（`table`）、`state`、`undo`、`committed_dependency_providers`。
 - key 的当前值与操作函数只存在 provider Component 的本地 `SymbolTable` 中。
@@ -369,7 +369,7 @@ BEAM 函数是一等值，可放消息/结构；但跨节点需模块已加载�
 - `component_id.gleam`：不透明组件身份与运行时拥有的 id 分配 — opaque `ComponentId`、opaque `Generator`、`new_generator/allocate/compare/format`；只能通过生成器分配，无 `Int` 互转，`format` 仅用于显示，`compare` 用于确定性排序。
 - `effect.gleam`：effect 协议与 schema 构建 — `Effect/EffectOp（Provide/Call/Instantiate/RunCustom/Done/Abort）/EffectFeedback/Undo`、`ComponentSchema`、`SchemaBuilder`、`advance/provide/decode_outcome/register_undo`。
 - `yield.gleam`：组件 body 协程形状 — opaque `Handle`、`run`、`yield`；body 跑在 worker 进程里，每次 `yield` 交给内核一个 op，正常返回等价于 `eff.Done`。
-- `component_schema.gleam`：用户侧 schema 声明层 — `new/in_namespace/requires/provides/operation/start/build` 与 `read/write` handler；纯委托 `effect.gleam` 的 `SchemaBuilder`。
+- `component_schema.gleam`：用户侧 schema 声明层 — `new/in_namespace/required/provides/operation/start/build` 与 `read/write` handler；纯委托 `effect.gleam` 的 `SchemaBuilder`。
 - `env.gleam`：Environment — `EnvState`、组件 registry、生命周期与调度、运行时拥有的 id 分配、`ProviderIndex`。
 - `component.gleam`：组件 actor — 生命周期阶段、effect 迭代、本地 `SymbolTable`、undo 栈、committed dependency providers。
 - `core.gleam`：core orchestrator actor；`protocol.gleam`：actor 消息协议与跨层错误/结果；`supervisor.gleam`：固定运行时监督；`demo.gleam`：可运行演示。

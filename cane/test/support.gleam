@@ -90,7 +90,7 @@ pub fn schema_done(
   provides: List(Key),
 ) -> eff.ComponentSchema {
   eff.schema(name, done)
-  |> eff.requires(deps)
+  |> eff.required(deps)
   |> eff.provides(provides)
   |> eff.build()
 }
@@ -102,7 +102,7 @@ pub fn provides_schema(
 ) -> eff.ComponentSchema {
   let keys = list.map(entries, fn(entry: #(Key, Dynamic)) -> Key { entry.0 })
   eff.schema(name, fn() -> eff.Effect { provide_effect(entries) })
-  |> eff.requires(deps)
+  |> eff.required(deps)
   |> eff.provides(keys)
   |> eff.build()
 }

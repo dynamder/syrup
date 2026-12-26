@@ -44,7 +44,7 @@ pub fn in_namespace(
 }
 
 /// Appends required dependency schemas to the builder.
-pub fn requires(
+pub fn required(
   b: ComponentSchemaBuilder,
   schemas: List(KeySchema),
 ) -> ComponentSchemaBuilder {
@@ -103,7 +103,7 @@ pub fn build(b: ComponentSchemaBuilder) -> eff.ComponentSchema {
   let builder =
     eff.schema(b.name, effect)
     |> eff.in_namespace(b.namespace)
-    |> eff.requires(list.map(b.deps, fn(dep) { dep.name }))
+    |> eff.required(list.map(b.deps, fn(dep) { dep.name }))
     |> eff.optional(list.map(b.optional_deps, fn(dep) { dep.name }))
     |> eff.provides(list.map(b.provides, fn(provided) { provided.name }))
   let with_operations =

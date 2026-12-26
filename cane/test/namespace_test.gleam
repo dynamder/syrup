@@ -35,7 +35,7 @@ fn dependent_schema(
 ) -> eff.ComponentSchema {
   eff.schema("dependent", support.done)
   |> eff.in_namespace(namespace)
-  |> eff.requires(deps)
+  |> eff.required(deps)
   |> eff.build()
 }
 
@@ -88,7 +88,7 @@ fn observer_schema(
     })
   })
   |> eff.in_namespace(observed.namespace)
-  |> eff.requires([service.name])
+  |> eff.required([service.name])
   |> eff.provides([observed.name])
   |> eff.build()
 }

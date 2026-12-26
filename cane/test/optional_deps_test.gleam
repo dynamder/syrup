@@ -14,7 +14,7 @@ pub fn required_dependency_missing_keeps_component_inactive_test() -> Nil {
     eff.schema("required-missing", fn() -> eff.Effect {
       support.provide_effect([#("own", dynamic.string("alive"))])
     })
-    |> eff.requires(["absent"])
+    |> eff.required(["absent"])
     |> eff.provides(["own"])
     |> eff.build()
   let id = support.insert_ok(handle, None, schema)
@@ -84,7 +84,7 @@ pub fn required_provider_change_unloads_and_reloads_dependent_test() -> Nil {
         dynamic.nil()
       })
     })
-    |> eff.requires(["shared"])
+    |> eff.required(["shared"])
     |> eff.build()
   support.insert_ok(handle, None, dependent_schema)
   assert process.receive(events, 1000) == Ok("loaded")
@@ -105,11 +105,11 @@ pub fn required_provider_change_unloads_and_reloads_dependent_test() -> Nil {
   support.assert_lookup_string(handle, replaced.value, "shared", "v2")
 }
 
-pub fn effect_builder_requires_and_optional_append_test() -> Nil {
+pub fn effect_builder_required_and_optional_append_test() -> Nil {
   let built =
     eff.schema("appended", fn() -> eff.Effect { support.done() })
-    |> eff.requires(["first"])
-    |> eff.requires(["second"])
+    |> eff.required(["first"])
+    |> eff.required(["second"])
     |> eff.optional(["opt-a"])
     |> eff.optional(["opt-b"])
     |> eff.build()
@@ -124,15 +124,15 @@ pub fn effect_builder_requires_and_optional_append_test() -> Nil {
   assert eff.optional_keys(built.deps) == ["opt-a", "opt-b"]
 }
 
-pub fn component_schema_builder_requires_and_optional_append_test() -> Nil {
+pub fn component_schema_builder_required_and_optional_append_test() -> Nil {
   let assert Ok(first) = key_schema(default_namespace(), "first", [])
   let assert Ok(second) = key_schema(default_namespace(), "second", [])
   let assert Ok(opt_a) = key_schema(default_namespace(), "opt-a", [])
   let assert Ok(opt_b) = key_schema(default_namespace(), "opt-b", [])
   let built =
     cs.new("appended")
-    |> cs.requires([first])
-    |> cs.requires([second])
+    |> cs.required([first])
+    |> cs.required([second])
     |> cs.optional([opt_a])
     |> cs.optional([opt_b])
     |> cs.build()

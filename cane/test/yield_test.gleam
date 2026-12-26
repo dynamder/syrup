@@ -50,7 +50,7 @@ fn observer_schema(
 ) -> eff.ComponentSchema {
   cs.new("observer")
   |> cs.in_namespace(observed.namespace)
-  |> cs.requires([service])
+  |> cs.required([service])
   |> cs.provides([observed])
   |> cs.start(fn(handle: yield.Handle) -> Nil {
     let feedback =
@@ -280,7 +280,7 @@ pub fn recursive_loop_with_state_test() -> Nil {
   }
   let consumer =
     cs.new("recursive-loop")
-    |> cs.requires([counter])
+    |> cs.required([counter])
     |> cs.start(body)
     |> cs.build()
   support.insert_ok(runtime, None, consumer)
@@ -688,7 +688,7 @@ pub fn abandon_chain_unloads_and_cleans_body_test() -> Nil {
   }
   let schema =
     cs.new("abandoned")
-    |> cs.requires([dep])
+    |> cs.required([dep])
     |> cs.start(body)
     |> cs.build()
   let handle = support.start_component(consumer_id, schema, core_ref)

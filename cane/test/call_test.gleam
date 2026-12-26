@@ -96,7 +96,7 @@ pub fn call_updates_provider_table_and_feeds_outcome_test() -> Nil {
     eff.schema("caller", fn() -> eff.Effect {
       call_record_outcome("db", "set", dynamic.string("v1"), "seen")
     })
-    |> eff.requires(["db"])
+    |> eff.required(["db"])
     |> eff.provides(["seen"])
     |> eff.build()
   let caller_id = support.insert_ok(core_handle, None, caller_schema)
@@ -109,7 +109,7 @@ pub fn call_updates_provider_table_and_feeds_outcome_test() -> Nil {
     eff.schema("logical", fn() -> eff.Effect {
       call_record_outcome("db", "same", dynamic.string("x"), "log")
     })
-    |> eff.requires(["db"])
+    |> eff.required(["db"])
     |> eff.provides(["log"])
     |> eff.build()
   let logical_id = support.insert_ok(core_handle, None, logical_schema)
@@ -138,7 +138,7 @@ pub fn handler_error_unloads_caller_and_reports_error_test() -> Nil {
     eff.schema("bad", fn() -> eff.Effect {
       call_once("db", "fail", dynamic.string("x"))
     })
-    |> eff.requires(["db"])
+    |> eff.required(["db"])
     |> eff.build()
   let assert Ok(caller_out) = core.insert(core_handle, None, caller_schema)
   assert caller_out.errors
@@ -163,7 +163,7 @@ pub fn infrastructure_errors_unload_caller_and_report_test() -> Nil {
     eff.schema("caller", fn() -> eff.Effect {
       call_once("db", "set", dynamic.string("v1"))
     })
-    |> eff.requires(["db"])
+    |> eff.required(["db"])
     |> eff.build()
   let assert Ok(caller_out) = core.insert(core_handle, None, caller_schema)
   assert caller_out.errors
@@ -191,7 +191,7 @@ pub fn foreign_restore_on_retire_restores_provider_value_test() -> Nil {
     eff.schema("caller", fn() -> eff.Effect {
       call_once("db", "set", dynamic.string("v1"))
     })
-    |> eff.requires(["db"])
+    |> eff.required(["db"])
     |> eff.build()
   let caller_id = support.insert_ok(core_handle, None, caller_schema)
   support.assert_lookup_string(core_handle, caller_id, "db", "v1")
@@ -212,7 +212,7 @@ pub fn provider_crash_converges_and_core_stays_usable_test() -> Nil {
     eff.schema("caller", fn() -> eff.Effect {
       call_once("db", "panic", dynamic.string("x"))
     })
-    |> eff.requires(["db"])
+    |> eff.required(["db"])
     |> eff.build()
   let assert Ok(caller_out) = core.insert(core_handle, None, caller_schema)
   let caller_id = caller_out.value
@@ -262,14 +262,14 @@ pub fn crashed_provider_foreign_undo_reports_missing_test() -> Nil {
     eff.schema("holder", fn() -> eff.Effect {
       call_once("db", "set", dynamic.string("v1"))
     })
-    |> eff.requires(["db"])
+    |> eff.required(["db"])
     |> eff.build()
   let holder_id = support.insert_ok(core_handle, None, holder_schema)
   let trigger_schema =
     eff.schema("trigger", fn() -> eff.Effect {
       call_once("db", "panic", dynamic.string("x"))
     })
-    |> eff.requires(["db"])
+    |> eff.required(["db"])
     |> eff.build()
   let assert Ok(trigger_out) = core.insert(core_handle, None, trigger_schema)
   let trigger_id = trigger_out.value
@@ -328,7 +328,7 @@ pub fn call_timeout_kills_provider_and_discards_late_write_test() -> Nil {
     eff.schema("caller", fn() -> eff.Effect {
       call_once("db", "block", dynamic.string("x"))
     })
-    |> eff.requires(["db"])
+    |> eff.required(["db"])
     |> eff.build()
   let assert Ok(caller_out) = core.insert(core_handle, None, caller)
   let caller_id = caller_out.value

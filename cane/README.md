@@ -19,7 +19,7 @@ Cane is a Gleam component runtime built on a layered lifecycle state machine and
 - `cane/key` defines `Key`, opaque `Namespace`, `ScopedKey`, `KeySchema`, and their validation/scoping helpers.
 - `cane/symbol_table` defines `Value` (`Dynamic`), the `OperationArg` and `OperationOutcome` aliases that keep the handler's dynamics distinct, `OperationHandler`, `Binding(value, operations)`, and the opaque local `SymbolTable` environment with `empty`, `bind`, `unbind`, `get`, `value`, `has_key`, `keys`, `rebind_value`, and `call`.
 - `cane/provider_index` defines the generic `ProviderIndex(provider)` for provider claims, publications, resolution, and withdrawal, plus the `DependencyProviders(provider)` mapping alias (`Dict(Key, provider)` from declared dependency keys to provider component ids).
-- `eff.schema(name, effect)` starts a `SchemaBuilder`; pipe through `in_namespace`, `requires`, `provides`, and `operation`, then finish with `build`.
+- `eff.schema(name, effect)` starts a `SchemaBuilder`; pipe through `in_namespace`, `required`, `provides`, and `operation`, then finish with `build`.
 - `eff.EffectOp` is the flattened effect result with `Provide`, `Call`, `Instantiate`, `RunCustom`, `Done`, and `Abort`. `eff.EffectFeedback` carries `Nothing`, `Value`, `Component`, and `Custom`; `eff.Undo` records `RemoveOwnBinding`, `RestoreProviderValue`, `RetireChild`, and `CustomUndo` on a LIFO stack.
 - `eff.provide` and `eff.decode_outcome` are the typed key helpers.
 - `cane/component_id` defines opaque `ComponentId` and opaque `Generator`. Ids are allocated only by the runtime through `env.allocate_id` / `env.insert_component` (used by `core.insert` and `ComponentRequestedChildInstantiation`); standalone actors and tests use an isolated `component_id.new_generator()` plus `component_id.allocate`. There is no `Int` <-> `ComponentId` conversion. Compare ids with `==`, sort with `component_id.compare`, and use `component_id.format` for display only (never parse it back).
@@ -111,7 +111,7 @@ Every `ComponentSchema` carries an opaque `Namespace`. Registry providers, claim
 `eff.schema(name, effect)` returns an opaque `SchemaBuilder` with default namespace, no deps, no provides, and no operations:
 
 - `eff.in_namespace(builder, namespace)` sets the schema namespace.
-- `eff.requires(builder, deps)` declares dependency keys.
+- `eff.required(builder, keys)` appends required dependency keys.
 - `eff.provides(builder, keys)` declares provided keys.
 - `eff.operation(builder, key, op, handler)` registers one handler per `(key, op)`.
 - `eff.build(builder)` produces the immutable `ComponentSchema`; `ComponentSchema.effect` is `fn() -> Effect` and `ComponentSchema.operations` is `Dict(Key, Dict(String, OperationHandler))`. `Provide` binds the value with the operations declared for that key.
@@ -167,7 +167,7 @@ Project layout, in the spirit of the Gleam stdlib (one important type plus its o
 - `cane/component_id`: opaque component identity — `ComponentId`, opaque `Generator`, `new_generator`, `allocate`, `compare`, `format`; runtime-owned allocation with no integer conversion.
 - `cane/effect`: effect protocol and schema builder — `Effect`, `EffectOp`, `EffectFeedback`, `Undo`, `ComponentSchema`, `SchemaBuilder`, `advance`, `provide`, `decode_outcome`, `register_undo`.
 - `cane/yield`: coroutine-shaped component body — opaque `Handle`, `yield`, and `run`; the body runs in a worker process and each `yield` hands the kernel one op.
-- `cane/component_schema`: user-side schema declaration layer — `new`, `in_namespace`, `requires`, `provides`, `operation`, `start`, `build`, `read`, `write`; delegates to `eff.schema`.
+- `cane/component_schema`: user-side schema declaration layer — `new`, `in_namespace`, `required`, `provides`, `operation`, `start`, `build`, `read`, `write`; delegates to `eff.schema`.
 - `cane/env`: environment — component registry, lifecycle, scheduling, runtime-owned `ComponentId` allocation, and `ProviderIndex`.
 - `cane/component`: component actor — lifecycle phase, effect iterator, local `SymbolTable`, undo stack, committed dependency providers.
 - `cane/core`: core orchestrator actor; `cane/protocol`: actor messages and cross-layer results/errors; `cane/supervisor`: fixed runtime supervision; `cane/demo`: human-runnable demo.

@@ -239,7 +239,7 @@ pub fn parent_abort_retires_subtree_and_dependent_test() -> Nil {
         dynamic.nil()
       })
     })
-    |> eff.requires(["child", "grand"])
+    |> eff.required(["child", "grand"])
     |> eff.build()
   let observer_id = support.insert_ok(handle, None, observer)
 
@@ -287,7 +287,7 @@ pub fn parent_crash_cleans_subtree_and_dependents_test() -> Nil {
         dynamic.nil()
       })
     })
-    |> eff.requires(["child", "grand"])
+    |> eff.required(["child", "grand"])
     |> eff.build()
   let observer_id = support.insert_ok(handle, None, observer)
 
@@ -494,7 +494,7 @@ pub fn supervisor_stop_terminates_components_test() -> Nil {
     eff.schema("caller", fn() -> eff.Effect {
       support.once(eff.Call(key: "k", op: "capture", arg: dynamic.nil()))
     })
-    |> eff.requires(["k"])
+    |> eff.required(["k"])
     |> eff.build()
   support.insert_ok(supervised.core, None, caller)
   let assert Ok(provider_pid) = process.receive(observed, 3000)

@@ -80,7 +80,8 @@ pub fn in_namespace(
   SchemaBuilder(ComponentSchema(..schema, namespace: namespace))
 }
 
-pub fn requires(builder: SchemaBuilder, keys: List(Key)) -> SchemaBuilder {
+/// Appends dependency keys that must resolve before startup.
+pub fn required(builder: SchemaBuilder, keys: List(Key)) -> SchemaBuilder {
   let SchemaBuilder(schema) = builder
   let added = list.map(keys, fn(key: Key) { Required(key) })
   SchemaBuilder(

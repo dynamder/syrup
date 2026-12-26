@@ -198,7 +198,7 @@ pub fn provider_undo_runs_after_dependents_inactive_test() -> Nil {
     eff.schema("dependent", fn() -> eff.Effect {
       support.custom_then_done_effect(dependent_run)
     })
-    |> eff.requires(["dep"])
+    |> eff.required(["dep"])
     |> eff.build()
   support.insert_ok(handle, None, dependent_schema)
 
