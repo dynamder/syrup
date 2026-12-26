@@ -20,6 +20,7 @@ pub type EffectFeedback {
   Value(value: Value)
   Component(component: ComponentId)
   Custom(value: Dynamic)
+  Unavailable(reason: String)
 }
 
 pub type Undo {
@@ -175,7 +176,8 @@ pub fn provide(key_schema: KeySchema, value: a) -> EffectOp {
   Provide(key_schema.name, process.to_dynamic(value))
 }
 
-/// Decodes only `EffectFeedback::Value`; other feedback kinds are errors.
+/// Decodes only `Value`; `Unavailable` surfaces its reason, other feedback
+/// kinds report a mismatch.
 pub fn decode_outcome(
   decoder: fn(Value) -> Result(a, String),
   feedback: EffectFeedback,
@@ -184,6 +186,7 @@ pub fn decode_outcome(
     Value(value) -> decoder(value)
     Custom(_) -> Error("custom feedback is not a key value")
     Component(_) -> Error("component feedback is not a key value")
+    Unavailable(reason) -> Error(reason)
     Nothing -> Error("missing effect feedback")
   }
 }

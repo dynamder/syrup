@@ -30,6 +30,13 @@ fn panic_handler(
   panic as "provider-boom"
 }
 
+fn boom_handler(
+  _arg: OperationArg,
+  _current: Option(Value),
+) -> Result(#(Value, OperationOutcome), String) {
+  Error("boom")
+}
+
 fn with_db_operations(
   builder: eff.SchemaBuilder,
   key: String,
@@ -356,6 +363,40 @@ pub fn call_timeout_kills_provider_and_discards_late_write_test() -> Nil {
       support.provides_schema("fresh", [], [#("db", dynamic.string("fresh"))]),
     )
   support.assert_lookup_string(core_handle, fresh_id, "db", "fresh")
+}
+
+pub fn missing_required_key_call_unloads_test() -> Nil {
+  let assert Ok(core_handle) = core.start()
+  let caller_schema =
+    eff.schema("missing-required-caller", fn() -> eff.Effect {
+      call_once("required_absent", "get", dynamic.nil())
+    })
+    |> eff.build()
+  let assert Ok(caller_out) = core.insert(core_handle, None, caller_schema)
+  assert caller_out.errors
+    == [protocol.CallProviderMissing(caller_out.value, "required_absent")]
+}
+
+pub fn required_dependency_call_error_unloads_test() -> Nil {
+  let assert Ok(core_handle) = core.start()
+  let provider =
+    eff.schema("boom-db", fn() -> eff.Effect {
+      support.provide_effect([#("boom_db", dynamic.string("v0"))])
+    })
+    |> eff.provides(["boom_db"])
+    |> eff.operation("boom_db", "fail", boom_handler)
+    |> eff.build()
+  support.insert_ok(core_handle, None, provider)
+  let caller_schema =
+    eff.schema("boom-caller", fn() -> eff.Effect {
+      call_once("boom_db", "fail", dynamic.string("x"))
+    })
+    |> eff.required(["boom_db"])
+    |> eff.build()
+  let assert Ok(caller_out) = core.insert(core_handle, None, caller_schema)
+  assert caller_out.errors
+    == [protocol.CallFailed(caller_out.value, "boom_db", "boom")]
+  support.assert_lookup_none(core_handle, caller_out.value, "boom_db")
 }
 
 fn await_crash_errors(

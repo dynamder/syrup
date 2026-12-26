@@ -284,8 +284,42 @@ fn call_own_or_missing(
 ) -> ActorState {
   case list.contains(state.schema.provides, key) {
     True -> own_call(state, key, op, arg, next)
+    False -> missing_call(state, key, next)
+  }
+}
+
+fn missing_call(state: ActorState, key: Key, next: eff.Effect) -> ActorState {
+  case is_optional_key(state, key) {
+    True ->
+      continue_unavailable(state, next, "optional dependency missing: " <> key)
     False -> unload(state, [CallProviderMissing(state.id, key)], True)
   }
+}
+
+fn failed_call(
+  state: ActorState,
+  key: Key,
+  reason: String,
+  next: eff.Effect,
+) -> ActorState {
+  case is_optional_key(state, key) {
+    True -> continue_unavailable(state, next, reason)
+    False -> unload(state, [CallFailed(state.id, key, reason)], True)
+  }
+}
+
+fn is_optional_key(state: ActorState, key: Key) -> Bool {
+  list.contains(eff.optional_keys(state.schema.deps), key)
+}
+
+fn continue_unavailable(
+  state: ActorState,
+  next: eff.Effect,
+  reason: String,
+) -> ActorState {
+  run_loading(
+    ActorState(..state, phase: Loading(next, eff.Unavailable(reason))),
+  )
 }
 
 fn own_call(
@@ -315,8 +349,8 @@ fn foreign_call(
   next: eff.Effect,
 ) -> ActorState {
   case provider_handle(state.core, provider) {
-    Error(reason) -> unload(state, [CallFailed(state.id, key, reason)], True)
-    Ok(Error(_)) -> unload(state, [CallProviderMissing(state.id, key)], True)
+    Error(reason) -> failed_call(state, key, reason, next)
+    Ok(Error(_)) -> missing_call(state, key, next)
     Ok(Ok(handle)) -> {
       case
         process.safe_call(
@@ -334,8 +368,7 @@ fn foreign_call(
             ActorState(..state, phase: Loading(next, eff.Value(outcome))),
           )
         }
-        Ok(Error(reason)) ->
-          unload(state, [CallFailed(state.id, key, reason)], True)
+        Ok(Error(reason)) -> failed_call(state, key, reason, next)
         Error(reason) -> {
           case reason == protocol.timeout_reason {
             True ->
@@ -345,7 +378,7 @@ fn foreign_call(
               )
             False -> Nil
           }
-          unload(state, [CallFailed(state.id, key, reason)], True)
+          failed_call(state, key, reason, next)
         }
       }
     }
