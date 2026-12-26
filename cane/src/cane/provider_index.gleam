@@ -131,6 +131,25 @@ pub fn resolve(
   )
 }
 
+pub fn resolve_optional(
+  index: ProviderIndex(provider),
+  namespace: key.Namespace,
+  keys: List(key.Key),
+) -> Dict(key.Key, provider) {
+  list.fold(
+    keys,
+    dict.new(),
+    fn(acc: Dict(key.Key, provider), dep: key.Key) -> Dict(key.Key, provider) {
+      case
+        dict.get(index.published, key.ScopedKey(namespace: namespace, key: dep))
+      {
+        Error(_) -> acc
+        Ok(provider) -> dict.insert(acc, dep, provider)
+      }
+    },
+  )
+}
+
 pub fn is_published(
   index: ProviderIndex(provider),
   namespace: key.Namespace,

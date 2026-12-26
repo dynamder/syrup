@@ -167,7 +167,13 @@ fn check_dependency_providers(state: ActorState) -> Result(Bool, String) {
     )
   {
     Ok(Ok(current_providers)) ->
-      Ok(current_providers == state.committed_dependency_providers)
+      Ok(
+        required_view(current_providers, state.schema.deps)
+        == required_view(
+          state.committed_dependency_providers,
+          state.schema.deps,
+        ),
+      )
     Ok(Error(_)) -> Error("dependency providers unavailable")
     Error(reason) -> Error(reason)
   }
@@ -599,6 +605,15 @@ fn provider_for_key(state: ActorState, key: Key) -> Option(ComponentId) {
         _, _ -> None
       }
   }
+}
+
+fn required_view(
+  providers: DependencyProviders(ComponentId),
+  deps: List(Key),
+) -> DependencyProviders(ComponentId) {
+  dict.filter(providers, fn(key: Key, _provider: ComponentId) -> Bool {
+    list.contains(deps, key)
+  })
 }
 
 fn emit(state: ActorState, event: protocol.ComponentEvent) -> Nil {

@@ -43,6 +43,7 @@ pub type ComponentSchema {
     namespace: Namespace,
     name: String,
     deps: List(Key),
+    optional_deps: List(Key),
     provides: List(Key),
     effect: fn() -> Effect,
     operations: Dict(Key, Dict(String, OperationHandler)),
@@ -60,6 +61,7 @@ pub fn schema(name: String, effect: fn() -> Effect) -> SchemaBuilder {
     namespace: default_namespace(),
     name: name,
     deps: [],
+    optional_deps: [],
     provides: [],
     effect: effect,
     operations: dict.new(),
@@ -77,6 +79,12 @@ pub fn in_namespace(
 pub fn requires(builder: SchemaBuilder, deps: List(Key)) -> SchemaBuilder {
   let SchemaBuilder(schema) = builder
   SchemaBuilder(ComponentSchema(..schema, deps: deps))
+}
+
+/// Declares dependencies that may be absent without blocking startup.
+pub fn optional(builder: SchemaBuilder, keys: List(Key)) -> SchemaBuilder {
+  let SchemaBuilder(schema) = builder
+  SchemaBuilder(ComponentSchema(..schema, optional_deps: keys))
 }
 
 pub fn provides(builder: SchemaBuilder, keys: List(Key)) -> SchemaBuilder {

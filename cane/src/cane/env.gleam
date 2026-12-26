@@ -12,7 +12,7 @@ import cane/protocol.{
 }
 import cane/provider_index.{
   type DependencyProviders, type ProviderIndex, claim, is_published,
-  new_providers, publish, resolve, withdraw_provider,
+  new_providers, publish, resolve, resolve_optional, withdraw_provider,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -244,7 +244,11 @@ pub fn enter_unloading(env: Env, id: ComponentId, block_retry: Bool) -> Env {
         False -> e.blocked_dependency_providers
         True ->
           case
-            resolve_dependency_providers(env, e.schema.namespace, e.schema.deps)
+            resolve_required_dependency_providers(
+              env,
+              e.schema.namespace,
+              e.schema.deps,
+            )
           {
             Ok(dependency_providers) -> Some(dependency_providers)
             Error(_) -> e.blocked_dependency_providers
@@ -293,7 +297,12 @@ pub fn current_dependency_providers(
   case dict.get(env.entries, id) {
     Error(_) -> Error(Nil)
     Ok(e) ->
-      resolve_dependency_providers(env, e.schema.namespace, e.schema.deps)
+      resolve_dependency_providers(
+        env,
+        e.schema.namespace,
+        e.schema.deps,
+        e.schema.optional_deps,
+      )
   }
 }
 
@@ -391,7 +400,12 @@ fn decide(env: Env, id: ComponentId, e: Entry) -> #(Env, Option(Action)) {
   case e.pending, e.life {
     PendingNone, LifecycleInactive ->
       case
-        resolve_dependency_providers(env, e.schema.namespace, e.schema.deps)
+        resolve_dependency_providers(
+          env,
+          e.schema.namespace,
+          e.schema.deps,
+          e.schema.optional_deps,
+        )
       {
         Error(_) -> #(env, None)
         Ok(dependency_providers) ->
@@ -417,7 +431,12 @@ fn start_inactive(
   e: Entry,
   dependency_providers: DependencyProviders(ComponentId),
 ) -> #(Env, Option(Action)) {
-  let blocked = e.blocked_dependency_providers == Some(dependency_providers)
+  let blocked = case e.blocked_dependency_providers {
+    Some(blocked_providers) ->
+      required_view(blocked_providers, e.schema.deps)
+      == required_view(dependency_providers, e.schema.deps)
+    None -> False
+  }
   case blocked {
     True -> #(env, None)
     False ->
@@ -445,11 +464,16 @@ fn live(env: Env, id: ComponentId, e: Entry) -> #(Env, Option(Action)) {
   let dead =
     e.retired
     || case
-      resolve_dependency_providers(env, e.schema.namespace, e.schema.deps)
+      resolve_required_dependency_providers(
+        env,
+        e.schema.namespace,
+        e.schema.deps,
+      )
     {
       Error(_) -> True
-      Ok(dependency_providers) ->
-        dependency_providers != e.committed_dependency_providers
+      Ok(required_providers) ->
+        required_providers
+        != required_view(e.committed_dependency_providers, e.schema.deps)
     }
   case dead {
     False -> #(env, None)
@@ -474,6 +498,24 @@ fn change(env: Env, id: ComponentId, update: fn(Entry) -> Entry) -> Env {
 fn resolve_dependency_providers(
   env: Env,
   namespace: Namespace,
+  required: List(Key),
+  optional: List(Key),
+) -> Result(DependencyProviders(ComponentId), Nil) {
+  case resolve_required_dependency_providers(env, namespace, required) {
+    Error(_) -> Error(Nil)
+    Ok(required_providers) ->
+      Ok(resolve_optional_dependencies(
+        env,
+        namespace,
+        optional,
+        required_providers,
+      ))
+  }
+}
+
+fn resolve_required_dependency_providers(
+  env: Env,
+  namespace: Namespace,
   deps: List(Key),
 ) -> Result(DependencyProviders(ComponentId), Nil) {
   case resolve(env.providers, namespace, deps) {
@@ -489,15 +531,52 @@ fn resolve_dependency_providers(
           case dict.get(providers, key) {
             Error(_) -> Error(Nil)
             Ok(provider) ->
-              case dict.get(env.entries, provider) {
-                Ok(Entry(life: LifecycleActive, retired: False, ..)) ->
-                  Ok(dict.insert(acc, key, provider))
-                _ -> Error(Nil)
+              case is_active_provider(env, provider) {
+                True -> Ok(dict.insert(acc, key, provider))
+                False -> Error(Nil)
               }
           }
         },
       )
   }
+}
+
+fn resolve_optional_dependencies(
+  env: Env,
+  namespace: Namespace,
+  keys: List(Key),
+  initial: DependencyProviders(ComponentId),
+) -> DependencyProviders(ComponentId) {
+  let published = resolve_optional(env.providers, namespace, keys)
+  list.fold(keys, initial, fn(acc: Dict(Key, ComponentId), key: Key) -> Dict(
+    Key,
+    ComponentId,
+  ) {
+    case dict.get(published, key) {
+      Error(_) -> acc
+      Ok(provider) ->
+        case is_active_provider(env, provider) {
+          True -> dict.insert(acc, key, provider)
+          False -> acc
+        }
+    }
+  })
+}
+
+fn is_active_provider(env: Env, provider: ComponentId) -> Bool {
+  case dict.get(env.entries, provider) {
+    Ok(Entry(life: LifecycleActive, retired: False, ..)) -> True
+    _ -> False
+  }
+}
+
+fn required_view(
+  providers: DependencyProviders(ComponentId),
+  deps: List(Key),
+) -> DependencyProviders(ComponentId) {
+  dict.filter(providers, fn(key: Key, _provider: ComponentId) -> Bool {
+    list.contains(deps, key)
+  })
 }
 
 fn has_dependents(

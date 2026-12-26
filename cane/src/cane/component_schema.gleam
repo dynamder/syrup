@@ -15,6 +15,7 @@ pub opaque type ComponentSchemaBuilder {
     name: String,
     namespace: Namespace,
     deps: List(KeySchema),
+    optional_deps: List(KeySchema),
     provides: List(KeySchema),
     operations: List(#(Key, String, OperationHandler)),
     body: Option(fn(yield.Handle) -> Nil),
@@ -28,6 +29,7 @@ pub fn new(name: String) -> ComponentSchemaBuilder {
     name: name,
     namespace: default_namespace(),
     deps: [],
+    optional_deps: [],
     provides: [],
     operations: [],
     body: None,
@@ -46,6 +48,13 @@ pub fn requires(
   schemas: List(KeySchema),
 ) -> ComponentSchemaBuilder {
   ComponentSchemaBuilder(..b, deps: schemas)
+}
+
+pub fn optional(
+  b: ComponentSchemaBuilder,
+  schemas: List(KeySchema),
+) -> ComponentSchemaBuilder {
+  ComponentSchemaBuilder(..b, optional_deps: schemas)
 }
 
 pub fn provides(
@@ -90,6 +99,7 @@ pub fn build(b: ComponentSchemaBuilder) -> eff.ComponentSchema {
     eff.schema(b.name, effect)
     |> eff.in_namespace(b.namespace)
     |> eff.requires(list.map(b.deps, fn(dep) { dep.name }))
+    |> eff.optional(list.map(b.optional_deps, fn(dep) { dep.name }))
     |> eff.provides(list.map(b.provides, fn(provided) { provided.name }))
   let with_operations =
     list.fold(b.operations, builder, fn(acc, entry) {
